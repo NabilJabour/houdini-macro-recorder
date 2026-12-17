@@ -1,0 +1,26 @@
+{
+ "name": "skip_blast",
+ "description": "Wire the Blast's input straight into the node it fed, bypass and template the Blast, and put the render flag on that node.",
+ "match": {
+  "container_type": "geo",
+  "roles": [
+   {"role": "blast", "node_type": "blast", "position": "any",
+    "relation": {"kind": "none", "role": "", "index": 0}, "upstream_types": [], "downstream_types": []},
+   {"role": "source", "node_type": "*", "position": "any",
+    "relation": {"kind": "input_of", "role": "blast", "index": 0}, "upstream_types": [], "downstream_types": []},
+   {"role": "after", "node_type": "*", "position": "any",
+    "relation": {"kind": "output_of", "role": "blast", "index": 0}, "upstream_types": [], "downstream_types": []}
+  ]
+ },
+ "actions": [
+  {"action": "rewire", "role": "", "new_type": "", "new_role": "", "parm": "", "value": "",
+   "from_role": "source", "from_output": 0, "to_role": "after", "to_input": 0},
+  {"action": "set_flag", "role": "blast", "new_type": "", "new_role": "", "parm": "bypass", "value": "1",
+   "from_role": "", "from_output": 0, "to_role": "", "to_input": 0},
+  {"action": "set_flag", "role": "blast", "new_type": "", "new_role": "", "parm": "template", "value": "1",
+   "from_role": "", "from_output": 0, "to_role": "", "to_input": 0},
+  {"action": "set_flag", "role": "after", "new_type": "", "new_role": "", "parm": "render", "value": "1",
+   "from_role": "", "from_output": 0, "to_role": "", "to_input": 0}
+ ],
+ "parm_map": []
+}

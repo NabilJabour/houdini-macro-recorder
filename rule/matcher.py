@@ -1,0 +1,458 @@
+"""Find where a rule applies: score every network of the rule's category
+(SOP by default; LOP, DOP, COP, VOP, OBJ... with match.category) against the
+rule's `match`.
+
+    from rule import matcher
+    result = matcher.match_scene(rule)          # walks the whole scene
+    print(matcher.format_dry_run(result))
+
+Each container gets a status:
+  exact      at least one node of the anchor type passes every selector and its
+             other roles resolve; every such node is an "instance" and gets the
+             edit (a network with three Blasts gets it three times)
+  ambiguous  two instances would change the same node, a role has several
+             candidates, or a mapped value has no equivalent: reported for the
+             user, never edited automatically
+  no_match   no node passes all selectors (near misses are listed), or every
+             instance is already done
+Nothing in the scene is changed.
+"""
+
+import hou
+
+from . import hparms  # inline:strip
+from .hparms import type_matches, NoEquivalent  # inline:strip
+
+EXACT, AMBIGUOUS, NO_MATCH = "exact", "ambiguous", "no_match"
+
+
+# ----------------------------------------------------------------- containers
+
+def child_category(node):
+    try:
+        cat = node.childTypeCategory()
+    except (hou.OperationFailed, AttributeError):
+        return None
+    return cat.name() if cat is not None else None
+
+
+def is_sop_network(node):
+    return child_category(node) == "Sop"
+
+
+def iter_containers(root="/", container_type="*", category="Sop"):
+    """Every network under root (root included) whose children are of
+    `category`, skipping locked HDAs and what is inside them."""
+    root_node = hou.node(root)
+    if root_node is None:
+        raise ValueError("no node %s" % root)
+    stack = [root_node]
+    while stack:
+        node = stack.pop()
+        if node.isLockedHDA() if hasattr(node, "isLockedHDA") else False:
+            continue
+        if child_category(node) == category and type_matches(node, container_type):
+            yield node
+        stack.extend(sorted(node.children(), key=_natural_key, reverse=True))
+
+
+def _natural_key(node):
+    import re
+    return [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", node.name())]
+
+
+def output_node(container):
+    """The node the network outputs: Output SOP #0 if any, else the display node."""
+    outs = [c for c in container.children() if c.type().name() == "output"]
+    for o in outs:
+        p = o.parm("outputidx")
+        if p is None or p.eval() == 0:
+            return o
+    try:
+        return container.displayNode()
+    except AttributeError:
+        return None
+
+
+# ----------------------------------------------------------------- selectors
+
+def _check_position(node, position, out):
+    if position in ("any", "", None):
+        return True
+    if position == "output_node":
+        return out is not None and node == out
+    if position == "directly_upstream_of_output":
+        return out is not None and any(c.outputNode() == out for c in node.outputConnections())
+    if position == "upstream_of_output":
+        return out is not None and node in out.inputAncestors()
+    if position == "chain_start":
+        return not any(node.inputs())
+    if position == "chain_end":
+        return not node.outputConnections()
+    if position == "has_outputs":
+        return bool(node.outputConnections())
+    raise ValueError("unknown position %r" % position)
+
+
+def check_selector(node, sel, out):
+    """List of failed selector descriptions (empty = all pass) and the number of
+    selectors tested."""
+    failed, tested = [], 0
+    tested += 1
+    if not type_matches(node, sel["node_type"]):
+        failed.append("type is %s, not %s" % (node.type().name(), sel["node_type"]))
+    pos = sel.get("position", "any")
+    if pos not in ("any", ""):
+        tested += 1
+        if not _check_position(node, pos, out):
+            failed.append("not %s" % pos.replace("_", " "))
+    ups = sel.get("upstream_types") or []
+    if ups:
+        tested += 1
+        inputs = node.inputs()
+        src = inputs[0] if inputs else None
+        if src is None or not any(type_matches(src, t) for t in ups):
+            failed.append("input 0 is %s, not one of %s"
+                          % (src.type().name() if src else "nothing", ups))
+    downs = sel.get("downstream_types") or []
+    if downs:
+        tested += 1
+        outs = [c.outputNode() for c in node.outputConnections()]
+        if not outs or not all(any(type_matches(o, t) for t in downs) for o in outs):
+            failed.append("feeds %s, not only %s"
+                          % ([o.type().name() for o in outs] or "nothing", downs))
+    return failed, tested
+
+
+def _resolve_relation(sel, roles, container=None):
+    rel = sel.get("relation") or {}
+    kind, ref, idx = rel.get("kind", "none"), rel.get("role", ""), int(rel.get("index", 0) or 0)
+    if kind == "in_network":
+        return [n for n in container.children() if type_matches(n, sel["node_type"])] if container else []
+    base = roles.get(ref)
+    if base is None:
+        return []
+    if kind == "input_of":
+        inputs = base.inputs()
+        return [inputs[idx]] if idx < len(inputs) and inputs[idx] is not None else []
+    if kind == "output_of":
+        return [c.outputNode() for c in base.outputConnections() if c.inputIndex() == idx]
+    return []
+
+
+def resolve_roles(container, rule, anchor):
+    """Given the anchor node, find the other roles. Returns (roles, problems)."""
+    match = rule["match"]
+    out = output_node(container)
+    roles = {match["roles"][0]["role"]: anchor}
+    problems = []
+    for sel in match["roles"][1:]:
+        cands = [n for n in _resolve_relation(sel, roles, container) if not check_selector(n, sel, out)[0]]
+        if len(cands) > 1 and sel.get("name"):
+            named = [n for n in cands if n.name() == sel["name"]]
+            cands = named or cands
+        if not cands:
+            problems.append("role %s: no %s %s %s" % (sel["role"], sel["node_type"],
+                                                      sel["relation"]["kind"].replace("_", " "),
+                                                      sel["relation"]["role"] or ""))
+        elif len(cands) > 1:
+            problems.append("role %s: several nodes fit (%s)" % (sel["role"], ", ".join(n.name() for n in cands)))
+        else:
+            roles[sel["role"]] = cands[0]
+    return roles, problems
+
+
+def role_types(rule):
+    """{role: node type} for matched and created roles."""
+    types = {sel["role"]: sel["node_type"] for sel in rule["match"]["roles"]}
+    for act in rule["actions"]:
+        if act["action"] in ("replace", "insert_after", "insert_before") and act.get("new_role"):
+            types[act["new_role"]] = act["new_type"]
+    return types
+
+
+def value_problems(rule, roles):
+    """Mapped parameter values that cannot be carried over (no equivalent)."""
+    problems = []
+    types = role_types(rule)
+    for act in rule["actions"]:  # settings of a replaced node that the rule does not carry over
+        node = roles.get(act["role"]) if act["action"] == "replace" else None
+        if node is None:
+            continue
+        carried = {pm["from_parm"] for pm in rule.get("parm_map", [])
+                   if pm["from_role"] == act["role"] and pm["to_parm"]}
+        for p in node.parms():
+            if p.name() in carried or p.parmTemplate().type().name() in hparms._SKIP_TEMPLATES:
+                continue
+            if not p.isAtDefault():
+                problems.append("%s: %s = %s is not carried over by the rule" % (node.name(), p.name(), hparms.describe(p)))
+    for pm in rule.get("parm_map", []):
+        src_node = roles.get(pm["from_role"])
+        if src_node is None:
+            continue
+        src = src_node.parm(pm["from_parm"])
+        if src is None:
+            problems.append("%s has no parameter %s" % (src_node.name(), pm["from_parm"]))
+            continue
+        if not pm["to_parm"]:
+            continue
+        kind, tokens = hparms.template_info(types.get(pm["to_role"], ""), pm["to_parm"])
+        reason = hparms.check_copy(src, kind, tokens, pm.get("value_map"))
+        if reason:
+            problems.append("%s: %s" % (src_node.name(), reason))
+    return problems
+
+
+def written_roles(rule):
+    """Matched roles the actions change (deleted, replaced, set, flagged, rewired
+    into, or with a node inserted next to them)."""
+    matched = {s["role"] for s in rule["match"]["roles"]}
+    out = set()
+    for a in rule["actions"]:
+        r = a["to_role"] if a["action"] == "rewire" else a["role"]
+        if r in matched:
+            out.add(r)
+    return out
+
+
+def add_roles(rule):
+    """Roles that get a relative (mode add) change."""
+    return {a["role"] for a in rule["actions"] if a["action"] == "set_parm" and a.get("mode") == "add"}
+
+
+def _same_text(parm, text, language=None):
+    if language:
+        try:
+            return parm.expression().strip() == str(text).strip()
+        except hou.OperationFailed:
+            return False
+    have = hparms.value_key(parm)
+    if have == text:
+        return True
+    try:
+        return abs(float(have) - float(text)) < 1e-6
+    except (TypeError, ValueError):
+        return False
+
+
+def already_applied(rule, roles):
+    """Reason string when the network already has what the rule's first insert
+    would add (same node type, same typed values), else None. Keeps a second
+    Run, or the recorded network itself, from getting the node twice."""
+    for act in rule["actions"]:
+        if act["action"] not in ("insert_after", "insert_before"):
+            continue
+        ref = roles.get(act["role"])
+        if ref is None:
+            return None
+        if act["action"] == "insert_before":
+            ins = ref.inputs()
+            near = [ins[0]] if ins and ins[0] is not None else []
+        else:
+            near = [c.outputNode() for c in ref.outputConnections()]
+        if not near or not all(type_matches(n, act["new_type"]) for n in near):
+            return None
+        consts = [a for a in rule["actions"] if a["action"] == "set_parm" and a["role"] == act["new_role"]]
+        for n in near:
+            for a in consts:
+                p = n.parm(a["parm"])
+                try:
+                    want = hparms.fill_paths(a["value"], n, roles, n.parent())
+                except KeyError:
+                    return None
+                if p is None or not _same_text(p, want, a.get("language")):
+                    return None
+        return "already has the %s %s %s" % (act["new_type"], "before" if act["action"] == "insert_before" else
+                                              "after", ref.name())
+    return None
+
+
+# ----------------------------------------------------------------- matching
+
+def match_container(container, rule, skip_nodes=None, mark=None):
+    """Score one container. Returns a result dict (see module doc).
+
+    skip_nodes: node paths the user edited by hand in the recording: an instance
+                that would change one of them is left alone.
+    mark:       userData key of a relative rule: an instance whose relative
+                targets carry it already got the change (a second Run)."""
+    anchor_sel = rule["match"]["roles"][0]
+    out = output_node(container)
+    cands = []
+    for node in container.children():
+        if not type_matches(node, anchor_sel["node_type"]):
+            continue
+        failed, tested = check_selector(node, anchor_sel, out)
+        roles, problems = ({}, [])
+        if not failed:
+            roles, problems = resolve_roles(container, rule, node)
+        score = (tested - len(failed)) / float(tested)
+        if problems:
+            score = min(score, 0.99)
+        cands.append({"node": node.path(), "score": round(score, 3),
+                      "failed": failed + problems,
+                      "roles": {k: v.path() for k, v in roles.items()}})
+    cands.sort(key=lambda c: (-c["score"], c["node"]))
+    full = [c for c in cands if c["score"] >= 1.0]
+    res = {"container": container.path(), "container_type": container.type().name(),
+           "output_node": out.path() if out is not None else None,
+           "candidates": cands, "roles": {}, "instances": [], "reasons": [], "notes": [], "plan": []}
+    if not full:
+        res["status"] = NO_MATCH
+        res["reasons"] = ["no %s passes the selectors" % anchor_sel["node_type"]] if cands else \
+                         ["no %s in this network" % anchor_sel["node_type"]]
+        return res
+    written, adds, skip_nodes = written_roles(rule), add_roles(rule), set(skip_nodes or ())
+    instances, problems = [], []
+    for c in full:
+        roles = {k: hou.node(v) for k, v in c["roles"].items()}
+        name = hou.node(c["node"]).name()
+        done = already_applied(rule, roles)
+        if done:
+            res["notes"].append("%s: %s" % (name, done))
+            continue
+        if any(roles[r].path() in skip_nodes for r in written if r in roles):
+            res["notes"].append("%s: you edited it by hand in the recording, left as it is" % name)
+            continue
+        if mark and any(roles[r].userData(mark) for r in adds if r in roles):
+            res["notes"].append("%s: already got this relative change from an earlier Run" % name)
+            continue
+        vp = value_problems(rule, roles)
+        if vp:
+            problems += ["%s: %s" % (name, p) for p in vp]
+        instances.append(c)
+    if not instances:
+        res["status"] = NO_MATCH
+        res["reasons"] = list(res["notes"])
+        return res
+    # two instances must not change the same node
+    seen = {}
+    for c in instances:
+        for r in written:
+            p = c["roles"].get(r)
+            if p is None:
+                continue
+            if p in seen and seen[p] != c["node"]:
+                problems.append("%s and %s would both change %s" % (hou.node(seen[p]).name(),
+                                                                    hou.node(c["node"]).name(), hou.node(p).name()))
+            seen.setdefault(p, c["node"])
+    res["roles"] = instances[0]["roles"]
+    res["instances"] = [c["roles"] for c in instances]
+    if problems:
+        res["status"] = AMBIGUOUS
+        res["reasons"] = problems
+    else:
+        res["status"] = EXACT
+    for c in instances:
+        lines = plan_lines(rule, {k: hou.node(v) for k, v in c["roles"].items()})
+        if len(instances) > 1:
+            lines = ["[%s] %s" % (hou.node(c["node"]).name(), l) for l in lines]
+        res["plan"] += lines
+    return res
+
+
+def match_scene(rule, root="/", skip_nodes=None, mark=None):
+    """Match every network of the rule's category under root. Returns {"rule",
+    "containers": [...], "exact": [paths], "ambiguous": [paths], "no_match": [paths]}."""
+    ctype = rule["match"].get("container_type") or "*"
+    cat = hparms.rule_category(rule)
+    with hparms.category(cat):
+        results = [match_container(c, rule, skip_nodes, mark) for c in iter_containers(root, ctype, cat)]
+    out = {"rule": rule["name"], "containers": results}
+    for status in (EXACT, AMBIGUOUS, NO_MATCH):
+        out[status] = [r["container"] for r in results if r["status"] == status]
+    return out
+
+
+# ----------------------------------------------------------------- dry run
+
+def _wiring(node):
+    ins = ["%s[%d]" % (c.inputNode().name(), c.outputIndex()) for c in node.inputConnections()]
+    outs = ["%s.in%d" % (c.outputNode().name(), c.inputIndex()) for c in node.outputConnections()]
+    return "inputs %s, outputs %s" % (", ".join(ins) or "-", ", ".join(outs) or "-")
+
+
+def plan_lines(rule, roles):
+    """What apply would do in this container, as text."""
+    lines = []
+    known = {k: v.name() for k, v in roles.items()}
+    for act in rule["actions"]:
+        kind = act["action"]
+        if kind in ("replace", "insert_after", "insert_before"):
+            ref = roles.get(act["role"])
+            ref_name = known.get(act["role"], act["role"])
+            known[act["new_role"]] = "<new %s>" % act["new_type"]
+            parms = []
+            for pm in rule.get("parm_map", []):
+                if pm["to_role"] != act["new_role"] or pm["from_role"] not in roles or not pm["to_parm"]:
+                    continue
+                src = roles[pm["from_role"]].parm(pm["from_parm"])
+                if src is None:
+                    continue
+                try:
+                    text = hparms.mapped_text(src, pm.get("value_map"))
+                except NoEquivalent:
+                    text = "<no equivalent>"
+                parms.append("%s=%s" % (pm["to_parm"], text if text is not None else hparms.describe(src)))
+            verb = {"replace": "replace %s (%s) with a new %s",
+                    "insert_after": "insert a new %s after %s",
+                    "insert_before": "insert a new %s before %s"}[kind]
+            if kind == "replace":
+                head = verb % (ref_name, ref.type().name() if ref else "?", act["new_type"])
+            else:
+                head = verb % (act["new_type"], ref_name)
+            if ref is not None and kind == "replace":
+                head += " [%s]" % _wiring(ref)
+            lines.append(head + (": " + ", ".join(parms) if parms else ""))
+        elif kind == "delete":
+            lines.append("delete %s, wiring its input 0 to its outputs" % known.get(act["role"], act["role"]))
+        elif kind == "set_parm":
+            if (act.get("mode") or "") == "add":
+                d = float(act["value"])
+                lines.append("add %s%s to %s.%s" % ("-" if d < 0 else "", hparms.number_text(abs(d)),
+                                                    known.get(act["role"], act["role"]), act["parm"]))
+            elif act.get("language"):
+                lines.append("set %s.%s = `%s` (%s expression)" % (known.get(act["role"], act["role"]), act["parm"],
+                                                                  act["value"], act["language"]))
+            else:
+                value, node = act["value"], roles.get(act["role"])
+                if node is not None:
+                    try:
+                        value = hparms.fill_paths(value, node, roles, node.parent())
+                    except KeyError:
+                        pass
+                lines.append("set %s.%s = %r" % (known.get(act["role"], act["role"]), act["parm"], value))
+        elif kind == "set_flag":
+            on = str(act["value"]).strip().lower() in ("1", "true", "on")
+            lines.append("%s %s flag %s" % ("set" if on else "clear", known.get(act["role"], act["role"]),
+                                            act["parm"]))
+        elif kind == "rewire":
+            lines.append("connect %s[%d] -> %s.in%d" % (known.get(act["from_role"], act["from_role"]),
+                                                       act["from_output"],
+                                                       known.get(act["to_role"], act["to_role"]),
+                                                       act["to_input"]))
+    return lines
+
+
+def format_dry_run(result, show_no_match=True):
+    """Readable per-container report of what would change."""
+    lines = ["Rule %s: %d exact, %d ambiguous, %d no match"
+             % (result["rule"], len(result[EXACT]), len(result[AMBIGUOUS]), len(result[NO_MATCH]))]
+    for status, title in ((EXACT, "Would change"), (AMBIGUOUS, "Ambiguous (not changed unless you pick a node)"),
+                          (NO_MATCH, "No match")):
+        rows = [r for r in result["containers"] if r["status"] == status]
+        if not rows or (status == NO_MATCH and not show_no_match):
+            continue
+        lines.append("")
+        lines.append("%s:" % title)
+        for r in rows:
+            lines.append("  %s" % r["container"])
+            for p in r["plan"] if status == EXACT else []:
+                lines.append("      - " + p)
+            for reason in r["reasons"]:
+                lines.append("      ! " + reason)
+            if status != EXACT:
+                for c in r["candidates"]:
+                    lines.append("      ? %s score %.2f%s" % (c["node"], c["score"],
+                                                            (": " + "; ".join(c["failed"])) if c["failed"] else ""))
+    return "\n".join(lines)

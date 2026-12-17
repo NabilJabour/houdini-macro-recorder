@@ -1,0 +1,243 @@
+{
+  "format": "macro_recorder.diff",
+  "operations": [
+    {
+      "category": "Sop",
+      "context": {
+        "chain": {
+          "index": 1,
+          "is_first": false,
+          "is_last": false,
+          "length": 3,
+          "nodes": [
+            {
+              "name": "box1",
+              "type": "box"
+            },
+            {
+              "name": "blast1",
+              "type": "blast"
+            },
+            {
+              "name": "OUT",
+              "type": "null"
+            }
+          ]
+        },
+        "deleted_children": [],
+        "downstream": [
+          {
+            "flags_on": [
+              "display",
+              "render"
+            ],
+            "input": 0,
+            "name": "OUT",
+            "output": 0,
+            "path": "/obj/geo1/OUT",
+            "type": "null"
+          }
+        ],
+        "node_name": "blast1",
+        "node_type": "blast",
+        "parent": "/obj/geo1",
+        "parent_type": "geo",
+        "same_type_siblings": [],
+        "upstream": [
+          {
+            "input": 0,
+            "name": "box1",
+            "output": 0,
+            "path": "/obj/geo1/box1",
+            "type": "box"
+          }
+        ]
+      },
+      "flags": {
+        "bypass": false,
+        "display": false,
+        "lock": false,
+        "render": false,
+        "template": false
+      },
+      "name": "blast1",
+      "namespace": "",
+      "node": "/obj/geo1/blast1",
+      "op": "delete_node",
+      "parent": "/obj/geo1",
+      "parms": {
+        "group": {
+          "value": "0-5"
+        },
+        "grouptype": {
+          "token": "prims",
+          "value": 4
+        },
+        "negate": {
+          "value": 1
+        }
+      },
+      "position": [
+        0.0,
+        1.1295
+      ],
+      "type": "blast",
+      "version": ""
+    },
+    {
+      "category": "Sop",
+      "context": {
+        "chain": {
+          "index": 1,
+          "is_first": false,
+          "is_last": false,
+          "length": 3,
+          "nodes": [
+            {
+              "name": "box1",
+              "type": "box"
+            },
+            {
+              "name": "delete1",
+              "type": "delete"
+            },
+            {
+              "name": "OUT",
+              "type": "null"
+            }
+          ]
+        },
+        "downstream": [
+          {
+            "flags_on": [
+              "display",
+              "render"
+            ],
+            "input": 0,
+            "name": "OUT",
+            "output": 0,
+            "path": "/obj/geo1/OUT",
+            "type": "null"
+          }
+        ],
+        "node_name": "delete1",
+        "node_type": "delete",
+        "parent": "/obj/geo1",
+        "parent_type": "geo",
+        "replaces": [
+          {
+            "name": "blast1",
+            "path": "/obj/geo1/blast1",
+            "same_downstream": [
+              "/obj/geo1/OUT"
+            ],
+            "same_upstream": [
+              "/obj/geo1/box1"
+            ],
+            "type": "blast"
+          }
+        ],
+        "same_type_siblings": [],
+        "upstream": [
+          {
+            "input": 0,
+            "name": "box1",
+            "output": 0,
+            "path": "/obj/geo1/box1",
+            "type": "box"
+          }
+        ]
+      },
+      "name": "delete1",
+      "namespace": "",
+      "node": "/obj/geo1/delete1",
+      "op": "create_node",
+      "parent": "/obj/geo1",
+      "position": [
+        0.0,
+        1.1295
+      ],
+      "type": "delete",
+      "version": ""
+    },
+    {
+      "context": {
+        "node_created": true,
+        "node_name": "delete1",
+        "node_type": "delete",
+        "old": null
+      },
+      "node": "/obj/geo1/delete1",
+      "op": "set_parm",
+      "parm": "group",
+      "value": "0-5"
+    },
+    {
+      "context": {
+        "node_created": true,
+        "node_name": "delete1",
+        "node_type": "delete",
+        "old": null
+      },
+      "node": "/obj/geo1/delete1",
+      "op": "set_parm",
+      "parm": "negate",
+      "token": "keep",
+      "value": 1
+    },
+    {
+      "context": {
+        "from": {
+          "name": "box1",
+          "output": 0,
+          "path": "/obj/geo1/box1",
+          "type": "box"
+        },
+        "to": {
+          "name": "delete1",
+          "path": "/obj/geo1/delete1",
+          "type": "delete"
+        }
+      },
+      "from": "/obj/geo1/box1",
+      "from_output": 0,
+      "op": "connect",
+      "to": "/obj/geo1/delete1",
+      "to_input": 0
+    },
+    {
+      "context": {
+        "from": {
+          "name": "delete1",
+          "output": 0,
+          "path": "/obj/geo1/delete1",
+          "type": "delete"
+        },
+        "previous": {
+          "name": "blast1",
+          "output": 0,
+          "path": "/obj/geo1/blast1",
+          "type": "blast"
+        },
+        "to": {
+          "name": "OUT",
+          "path": "/obj/geo1/OUT",
+          "type": "null"
+        }
+      },
+      "from": "/obj/geo1/delete1",
+      "from_output": 0,
+      "op": "connect",
+      "to": "/obj/geo1/OUT",
+      "to_input": 0
+    }
+  ],
+  "root": "/obj",
+  "summary": {
+    "connect": 2,
+    "create_node": 1,
+    "delete_node": 1,
+    "set_parm": 2
+  },
+  "version": 1
+}

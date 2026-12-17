@@ -1,0 +1,143 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "macro_recorder.rule",
+  "description": "A recorded network edit generalised into a rule. `match` finds the nodes to edit in each container (by structure, never by name); `actions` say what to do to them, referring to nodes by role; `parm_map` says how parameters of a matched node carry over to a new node.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "description", "match", "actions", "parm_map"],
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "Short snake_case name of the rule, e.g. blast_to_delete."
+    },
+    "description": {
+      "type": "string",
+      "description": "One sentence: what the rule does and to which nodes."
+    },
+    "match": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["container_type", "roles"],
+      "properties": {
+        "container_type": {
+          "type": "string",
+          "description": "Node type name of the network that holds the nodes, e.g. geo (an OBJ geometry object), subnet, or * for any SOP network."
+        },
+        "category": {
+          "type": "string",
+          "description": "Optional. Node category of the nodes inside the network: Sop (default), Lop, Dop, Cop, Vop, Object, Driver..."
+        },
+        "roles": {
+          "type": "array",
+          "minItems": 1,
+          "description": "The existing nodes the actions refer to. The first role is the anchor: it is searched in every container; the other roles are found from it through `relation`.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["role", "node_type", "position", "relation", "upstream_types", "downstream_types"],
+            "properties": {
+              "role": {
+                "type": "string",
+                "description": "Name of the role, e.g. target, source, output."
+              },
+              "node_type": {
+                "type": "string",
+                "description": "Houdini node type name without category, e.g. blast. * for any type (only for non-anchor roles)."
+              },
+              "position": {
+                "type": "string",
+                "enum": ["any", "has_outputs", "output_node", "directly_upstream_of_output", "upstream_of_output", "chain_start", "chain_end"],
+                "description": "output_node: the node with the display flag (or the Output SOP). directly_upstream_of_output: its output is wired straight into the output node. upstream_of_output: anywhere above the output node. chain_start: has no inputs. chain_end: nothing is wired to its output. has_outputs: something is wired to its output (not a dead end)."
+              },
+              "relation": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "role", "index"],
+                "description": "How a non-anchor role is found from an earlier role. Use kind none for the anchor.",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": ["none", "input_of", "output_of", "in_network"],
+                    "description": "input_of: this node is wired into input `index` of `role`. output_of: this node takes `role`'s output on its input `index`. in_network: the one node of node_type in the same network that passes the selectors (not wired to `role`; with several, the one called `name`)."
+                  },
+                  "role": {"type": "string"},
+                  "index": {"type": "integer", "minimum": 0}
+                }
+              },
+              "name": {
+                "type": "string",
+                "description": "Optional. Node name in the recording; only used to pick between several in_network candidates."
+              },
+              "upstream_types": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Allowed node types wired into input 0. Empty list: any (or none)."
+              },
+              "downstream_types": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Allowed node types this node's output feeds. Empty list: any."
+              }
+            }
+          }
+        }
+      }
+    },
+    "actions": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Edits applied in order inside every confirmed container.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["action", "role", "new_type", "new_role", "parm", "value", "from_role", "from_output", "to_role", "to_input"],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": ["replace", "insert_after", "insert_before", "delete", "set_parm", "set_flag", "rewire"],
+            "description": "replace: put a new node of new_type where `role` is (same inputs, outputs, flags and position), then delete `role`. insert_after / insert_before: create new_type between `role` and its outputs / its input 0. delete: remove `role`, wiring its input 0 to its outputs. set_parm: set `parm` of `role` to `value`. set_flag: set the node flag named in `parm` (display, render, bypass or template) of `role` to `value` 1 (on) or 0 (off). rewire: connect output from_output of from_role to input to_input of to_role."
+          },
+          "role": {"type": "string", "description": "Role the action works on (any matched or created role). Empty for rewire."},
+          "new_type": {"type": "string", "description": "Node type created by replace / insert_*. Empty otherwise."},
+          "new_role": {"type": "string", "description": "Role name given to the created node, used by parm_map and later actions. Empty otherwise."},
+          "parm": {"type": "string", "description": "Parameter name for set_parm; flag name for set_flag (display, render, bypass, template). Empty otherwise."},
+          "value": {"type": "string", "description": "Value for set_parm, as text: a number, a string or a menu token; 1 or 0 for set_flag. Empty otherwise."},
+          "mode": {"type": "string", "enum": ["", "set", "add"], "description": "set_parm only, optional: add = `value` is a number added to each target's current value (a relative change, e.g. 0.5 for ty + 0.5); set or empty = `value` replaces it."},
+          "language": {"type": "string", "enum": ["", "hscript", "python"], "description": "set_parm only, optional: hscript or python when `value` is an expression (e.g. $F * 10) to put on the parameter instead of a plain value. Empty or absent for a plain value."},
+          "from_role": {"type": "string", "description": "rewire: source role. Empty otherwise."},
+          "from_output": {"type": "integer", "minimum": 0},
+          "to_role": {"type": "string", "description": "rewire: destination role. Empty otherwise."},
+          "to_input": {"type": "integer", "minimum": 0}
+        }
+      }
+    },
+    "parm_map": {
+      "type": "array",
+      "description": "How parameters move from a matched node (from_role) to a created node (to_role). Applied to every target, whatever the values are, so map every parameter that has an equivalent, not only the ones changed in the recording.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["from_role", "from_parm", "to_role", "to_parm", "value_map"],
+        "properties": {
+          "from_role": {"type": "string"},
+          "from_parm": {"type": "string", "description": "Real parameter name on the from_role node type."},
+          "to_role": {"type": "string"},
+          "to_parm": {"type": "string", "description": "Real parameter name on the to_role node type, or \"\" when the new type has no equivalent of from_parm (targets where from_parm is not at its default are then reported, not edited)."},
+          "value_map": {
+            "type": "array",
+            "description": "For menus and toggles whose values differ between the two types: source value (menu token, or 0/1 for a toggle) to destination value (menu token, or 0/1). Leave `to` empty for a source value that has no equivalent: those targets are then reported, not edited. Empty list: copy the value as is.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["from", "to"],
+              "properties": {
+                "from": {"type": "string"},
+                "to": {"type": "string"}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

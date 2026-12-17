@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+
+# development history kept locally (old LLM logs, failed rules, scratch scripts)
+_dev/
+
+# built by the tests (tests/build_test_scene.py) and their outputs
+tests/test_scene.hip
+tests/test_scene.hiplc
+tests/test_scene.hipnc
+tests/output/
+
+# recordings made while testing in a scene saved inside this folder
+macro_recordings/
+backup/

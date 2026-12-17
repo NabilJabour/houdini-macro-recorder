@@ -1,0 +1,105 @@
+{
+ "name": "blast_replace",
+ "description": "Recorded edit around a blast node, repeated by code: replace blast with a delete.",
+ "match": {
+  "container_type": "geo",
+  "roles": [
+   {
+    "role": "blast",
+    "node_type": "blast",
+    "position": "has_outputs",
+    "relation": {
+     "kind": "none",
+     "role": "",
+     "index": 0
+    },
+    "upstream_types": [],
+    "downstream_types": []
+   }
+  ],
+  "category": "Sop"
+ },
+ "actions": [
+  {
+   "action": "replace",
+   "role": "blast",
+   "new_type": "delete",
+   "new_role": "new_delete",
+   "parm": "",
+   "value": "",
+   "from_role": "",
+   "from_output": 0,
+   "to_role": "",
+   "to_input": 0
+  }
+ ],
+ "parm_map": [
+  {
+   "from_role": "blast",
+   "from_parm": "group",
+   "to_role": "new_delete",
+   "to_parm": "group",
+   "value_map": []
+  },
+  {
+   "from_role": "blast",
+   "from_parm": "removegrp",
+   "to_role": "new_delete",
+   "to_parm": "removegrp",
+   "value_map": [
+    {
+     "from": "0",
+     "to": "1"
+    },
+    {
+     "from": "*",
+     "to": "*"
+    }
+   ]
+  },
+  {
+   "from_role": "blast",
+   "from_parm": "grouptype",
+   "to_role": "new_delete",
+   "to_parm": "entity",
+   "value_map": [
+    {
+     "from": "guess",
+     "to": "primitive"
+    },
+    {
+     "from": "breakpoints",
+     "to": ""
+    },
+    {
+     "from": "edges",
+     "to": "edge"
+    },
+    {
+     "from": "points",
+     "to": "point"
+    },
+    {
+     "from": "prims",
+     "to": "primitive"
+    }
+   ]
+  },
+  {
+   "from_role": "blast",
+   "from_parm": "negate",
+   "to_role": "new_delete",
+   "to_parm": "negate",
+   "value_map": [
+    {
+     "from": "1",
+     "to": "keep"
+    },
+    {
+     "from": "0",
+     "to": "dele"
+    }
+   ]
+  }
+ ]
+}

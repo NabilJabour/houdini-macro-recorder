@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<shelfDocument>
+  <!-- Macro Recorder shelf: one tool that opens the Record / Stop / Run panel.
+       Loaded by the macro_recorder Houdini package (install.py writes it), or by
+       hand with hou.shelves.loadFile(<this file>). The code is found through
+       MACRO_RECORDER_ROOT (the folder holding ui/), else next to this shelf file
+       on HOUDINI_PATH.
+       Hide the tab with "Remove Tab", not "Delete Shelf": deleting makes Houdini
+       rewrite this file without the shelf. -->
+  <toolshelf name="macro_recorder" label="Macro Recorder">
+    <memberTool name="macro_recorder_panel"/>
+  </toolshelf>
+
+  <tool name="macro_recorder_panel" label="Macro Recorder" icon="BUTTONS_record">
+    <helpText><![CDATA[Opens the Macro Recorder: Record, edit one network by hand, Stop, then Run repeats the edit on every similar network of the scene, in one undo step.]]></helpText>
+    <script scriptType="python"><![CDATA[
+import os, sys
+root = os.environ.get("MACRO_RECORDER_ROOT") or hou.getenv("MACRO_RECORDER_ROOT")
+if not root:
+    try:
+        _shelf = hou.findFile("toolbar/macro_recorder.shelf")
+    except hou.OperationFailed:
+        _shelf = None
+    root = os.path.dirname(os.path.dirname(_shelf)) if _shelf else None
+if not root:
+    raise RuntimeError("Macro Recorder: set MACRO_RECORDER_ROOT or run install.py (see README)")
+if root not in sys.path:
+    sys.path.insert(0, root)
+# drop modules loaded from this folder earlier in the session, so a click always runs the current code
+old = sys.modules.get("ui.panel")
+old_panel = getattr(old, "_panel", None) if old else None
+if old_panel is not None and not getattr(old_panel, "busy", False):
+    try:
+        old_panel.close()
+    except RuntimeError:
+        pass
+_r = os.path.normcase(os.path.abspath(root))
+for _name, _mod in list(sys.modules.items()):
+    _f = getattr(_mod, "__file__", None)
+    if _f and os.path.normcase(os.path.abspath(_f)).startswith(_r):
+        del sys.modules[_name]
+from ui import panel
+panel.show()
+]]></script>
+  </tool>
+</shelfDocument>
