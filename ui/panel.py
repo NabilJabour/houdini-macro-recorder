@@ -259,7 +259,9 @@ def run(recording=None, log=print, relative=False):
     others = [p for p in no_match if p not in by_hand]
     if others:
         log("No match: %d network(s)." % len(others))
-    return {"rule": rule, "cached": cached, "result": res, "report": report, "relative": is_relative(rule)}
+    return {"rule": rule, "cached": cached, "result": res, "report": report, "relative": is_relative(rule),
+            "by_hand": sorted(p for p in no_match if p in by_hand), "no_match": others,
+            "ambiguous": [r["container"] for r in amb] + sorted(report["skipped"])}
 
 
 # ----------------------------------------------------------------- UI
@@ -272,63 +274,152 @@ except ImportError:  # older Houdini
     except ImportError:  # no Qt (should not happen, hython ships PySide6)
         QtCore = QtWidgets = None
 
+if QtWidgets is not None:
+    from ui import style  # noqa: E402
+
+
 class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setObjectName("MacroPanel")
+        self.setAttribute(QtCore.Qt.WA_StyledBackground, True)
         self.setWindowTitle("Macro Recorder")
         self.setWindowFlags(self.windowFlags() | QtCore.Qt.Tool)
-        self.resize(560, 420)
+        self.setStyleSheet(style.SHEET)
+        self.resize(460, 660)
         self.busy = False
+        self.outcome = None  # (pill text, tone) of the last Run, until the next Record or macro change
 
+        # header: title, one line of what it does, state pill
+        title = QtWidgets.QLabel("Macro Recorder")
+        title.setObjectName("title")
+        subtitle = QtWidgets.QLabel("Do an edit once by hand, repeat it on every similar network.")
+        subtitle.setObjectName("subtitle")
+        self.pill = QtWidgets.QLabel()
+        self.pill.setAlignment(QtCore.Qt.AlignCenter)
+        self._blink = QtCore.QTimer(self)
+        self._blink.setInterval(700)
+        self._blink.timeout.connect(self._pulse)
+        self._blink_on = True
+
+        self.steps = style.Steps()
+
+        # main actions
         self.record_btn = QtWidgets.QPushButton("Record")
+        self.record_btn.setObjectName("record")
+        self.record_btn.setIcon(style.icon("record", style.RED))
         self.stop_btn = QtWidgets.QPushButton("Stop")
+        self.stop_btn.setObjectName("stop")
+        self.stop_btn.setIcon(style.icon("stop", style.TEXT))
         self.run_btn = QtWidgets.QPushButton("Run")
-        self.cancel_btn = QtWidgets.QPushButton("Cancel")
+        self.run_btn.setObjectName("run")
+        self.run_btn.setIcon(style.icon("run", style.ON_ACCENT))
+        self.run_btn.setToolTip("Repeat the chosen macro on every network where it fits (one undo step).")
+        self.cancel_btn = QtWidgets.QPushButton("Cancel recording")
+        self.cancel_btn.setObjectName("ghost")
         self.cancel_btn.setToolTip("Drop the recording in progress (your edits in the scene stay).")
-        for b in (self.record_btn, self.stop_btn, self.run_btn, self.cancel_btn):
-            b.setMinimumHeight(36)
+        for b in (self.record_btn, self.stop_btn, self.run_btn):
+            b.setIconSize(QtCore.QSize(16, 16))
+            b.setCursor(QtCore.Qt.PointingHandCursor)
         self.record_btn.clicked.connect(self.on_record)
         self.stop_btn.clicked.connect(self.on_stop)
         self.run_btn.clicked.connect(self.on_run)
         self.cancel_btn.clicked.connect(self.on_cancel)
 
+        # macro card: what Run repeats, and how
         self.macro_box = QtWidgets.QComboBox()
         self.macro_box.setToolTip("What Run repeats: the last recording, or a macro you saved (any scene).")
-        self.save_btn = QtWidgets.QPushButton("Save...")
+        self.save_btn = QtWidgets.QPushButton("Save\u2026")
+        self.save_btn.setObjectName("ghost")
         self.save_btn.setToolTip("Keep the last recording as a named macro in the library:\n%s" % library_dir())
         self.delete_btn = QtWidgets.QPushButton("Delete")
+        self.delete_btn.setObjectName("ghost")
         self.delete_btn.setToolTip("Remove the chosen saved macro from the library.")
         self.save_btn.clicked.connect(self.on_save)
         self.delete_btn.clicked.connect(self.on_delete)
-        self.macro_box.currentIndexChanged.connect(lambda _i: self.refresh())
+        self.macro_box.currentIndexChanged.connect(self._macro_changed)
 
-        self.relative_box = QtWidgets.QCheckBox("Relative numbers (add the change: ty 0 \u2192 0.5 adds 0.5)")
+        self.relative_box = QtWidgets.QCheckBox("Relative numbers")
         self.relative_box.setToolTip(
             "On: a number you changed on an existing node is added to each network's own value "
             "(ty + 0.5, ry + 90).\nOff: every network gets the exact value you typed.\n"
             "Menus, toggles, text, expressions and new nodes always copy the value.")
+        rel_hint = QtWidgets.QLabel("Add the change to each network's own value: ty 0 \u2192 0.5 adds 0.5.")
+        rel_hint.setObjectName("hint")
+        rel_hint.setWordWrap(True)
 
         self.status = QtWidgets.QLabel()
         self.status.setWordWrap(True)
+        self.chips = [QtWidgets.QLabel() for _ in range(4)]
         self.log_box = QtWidgets.QPlainTextEdit()
         self.log_box.setReadOnly(True)
+        self.log_box.setPlaceholderText("What was recorded and what each Run changed shows up here.")
+        clear_btn = QtWidgets.QPushButton("Clear")
+        clear_btn.setObjectName("ghost")
+        clear_btn.clicked.connect(self.log_box.clear)
+
+        # layout
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(12)
+        head = QtWidgets.QHBoxLayout()
+        titles = QtWidgets.QVBoxLayout()
+        titles.setSpacing(2)
+        titles.addWidget(title)
+        titles.addWidget(subtitle)
+        head.addLayout(titles, 1)
+        head.addWidget(self.pill, 0, QtCore.Qt.AlignTop)
+        lay.addLayout(head)
+        lay.addWidget(self.steps)
 
         row = QtWidgets.QHBoxLayout()
-        for b in (self.record_btn, self.stop_btn, self.run_btn):
-            row.addWidget(b)
-        row.addSpacing(12)
-        row.addWidget(self.cancel_btn)
-        macro_row = QtWidgets.QHBoxLayout()
-        macro_row.addWidget(QtWidgets.QLabel("Macro:"))
-        macro_row.addWidget(self.macro_box, 1)
-        macro_row.addWidget(self.save_btn)
-        macro_row.addWidget(self.delete_btn)
-        lay = QtWidgets.QVBoxLayout(self)
-        lay.addLayout(macro_row)
+        row.setSpacing(8)
+        row.addWidget(self.record_btn, 1)
+        row.addWidget(self.stop_btn, 1)
+        row.addWidget(self.run_btn, 1)
         lay.addLayout(row)
-        lay.addWidget(self.relative_box)
-        lay.addWidget(self.status)
+        cancel_row = QtWidgets.QHBoxLayout()
+        cancel_row.addWidget(self.status, 1)
+        cancel_row.addWidget(self.cancel_btn, 0, QtCore.Qt.AlignTop)
+        lay.addLayout(cancel_row)
+
+        card = QtWidgets.QFrame()
+        card.setObjectName("card")
+        c = QtWidgets.QVBoxLayout(card)
+        c.setContentsMargins(14, 12, 14, 14)
+        c.setSpacing(8)
+        card_head = QtWidgets.QHBoxLayout()
+        sec = QtWidgets.QLabel("MACRO")
+        sec.setObjectName("section")
+        card_head.addWidget(sec, 1)
+        card_head.addWidget(self.save_btn)
+        card_head.addWidget(self.delete_btn)
+        c.addLayout(card_head)
+        c.addWidget(self.macro_box)
+        c.addSpacing(4)
+        c.addWidget(self.relative_box)
+        rel = QtWidgets.QHBoxLayout()
+        rel.setContentsMargins(28, 0, 0, 0)
+        rel.addWidget(rel_hint)
+        c.addLayout(rel)
+        lay.addWidget(card)
+
+        chips = QtWidgets.QHBoxLayout()
+        chips.setSpacing(6)
+        for ch in self.chips:
+            ch.hide()
+            chips.addWidget(ch)
+        chips.addStretch(1)
+        lay.addLayout(chips)
+
+        log_head = QtWidgets.QHBoxLayout()
+        sec = QtWidgets.QLabel("ACTIVITY")
+        sec.setObjectName("section")
+        log_head.addWidget(sec, 1)
+        log_head.addWidget(clear_btn)
+        lay.addLayout(log_head)
         lay.addWidget(self.log_box, 1)
+
         self.fill_macros()
         self.refresh()
 
@@ -348,6 +439,11 @@ class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
 
     def selected_recording(self):
         return self.macro_box.currentData() or latest_recording()
+
+    def _macro_changed(self, _index):
+        self.outcome = None
+        self.show_chips(None)
+        self.refresh()
 
     def on_save(self):
         last = latest_recording()
@@ -387,12 +483,61 @@ class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
 
     # -- helpers
     def log(self, text):
-        self.log_box.appendPlainText(text)
+        if text:
+            self.log_box.appendHtml(style.log_html(text))
+        else:
+            self.log_box.appendPlainText("")
         QtWidgets.QApplication.processEvents()
 
-    def set_status(self, text, color=None):
+    def set_status(self, text, tone=None):
+        """tone: None, "rec", "ok", "warn", "err" or "accent"."""
         self.status.setText(text)
-        self.status.setStyleSheet("color: %s; font-weight: bold;" % color if color else "")
+        self.status.setStyleSheet("color: %s; font-size: 12px;%s" % (
+            style.TONES.get(tone, style.MUTED), " font-weight: 600;" if tone else ""))
+
+    def set_pill(self, text, tone=None):
+        self.pill.setText(text)
+        self.pill.setStyleSheet(style.pill_sheet(tone))
+
+    def _pulse(self):
+        self._blink_on = not self._blink_on
+        self.set_pill("\u25cf REC" if self._blink_on else "\u25cb REC", "rec")
+
+    def show_chips(self, result):
+        """Run summary: changed / by hand / not changed."""
+        if not result:
+            for ch in self.chips:
+                ch.hide()
+            return
+        applied = result["report"]["applied"]
+        changed = len(applied)
+        matches = sum(max(1, len({l.split("]", 1)[0] for l in lines if l.startswith("[")}))
+                      for lines in applied.values())
+        first = "%d matches in %d networks" % (matches, changed) if matches > changed else "%d changed" % changed
+        items = [(first, "ok" if changed else None),
+                 ("%d by hand" % len(result["by_hand"]), None),
+                 ("%d ambiguous" % len(result["ambiguous"]), "warn"),
+                 ("%d no match" % len(result["no_match"]), None)]
+        items = [it for k, it in enumerate(items) if k == 0 or int(it[0].split()[0])]
+        for ch in self.chips:
+            ch.hide()
+        for ch, (text, tone) in zip(self.chips, items):
+            ch.setText(text)
+            ch.setStyleSheet(style.chip_sheet(tone))
+            ch.show()
+
+    def _stage(self, recording):
+        """(step index, pill text, pill tone) for the stepper and the pill."""
+        if recording:
+            return 1, None, "rec"
+        if self.busy:
+            return 3, "RUNNING", "accent"
+        if self.outcome:
+            text, tone = self.outcome
+            return (4 if tone == "ok" else 3), text, tone
+        if self.selected_recording():
+            return 3, "READY", "accent"
+        return 0, "IDLE", None
 
     def refresh(self):
         recording = session.is_recording()
@@ -400,25 +545,46 @@ class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
         self.stop_btn.setEnabled(recording and not self.busy)
         self.run_btn.setEnabled(not recording and not self.busy)
         self.cancel_btn.setEnabled(recording and not self.busy)
-        self.record_btn.setStyleSheet("background: #a33; color: white;" if recording else "")
+        self.cancel_btn.setVisible(recording)
+        if self.record_btn.property("live") != recording:
+            self.record_btn.setProperty("live", recording)
+            self.record_btn.setIcon(style.icon("record", "white", disabled="white") if recording
+                                    else style.icon("record", style.RED))
+            self.record_btn.style().unpolish(self.record_btn)
+            self.record_btn.style().polish(self.record_btn)
         saved = bool(self.macro_box.currentData())
         self.save_btn.setEnabled(not recording and not self.busy and bool(latest_recording()))
         self.delete_btn.setEnabled(not recording and not self.busy and saved)
         self.macro_box.setEnabled(not recording and not self.busy)
         self.relative_box.setEnabled(not self.busy)
+
+        step, pill, tone = self._stage(recording)
+        self.steps.set_step(step, "rec" if recording else "accent")
+        if recording:
+            if not self._blink.isActive():
+                self._blink_on = True
+                self._blink.start()
+                self._pulse()
+        else:
+            self._blink.stop()
+            self.set_pill(pill, tone)
         if self.busy:
             return
         if recording:
-            self.set_status("Recording... edit ONE network, then press Stop.", "#e55")
+            self.set_status("Recording\u2026 edit ONE network by hand, then press Stop.", "rec")
+        elif self.outcome:
+            pass  # the Run already said how it went
         elif saved:
-            self.set_status("Run repeats the saved macro %r." % self.macro_box.currentText())
+            self.set_status("Run repeats the saved macro \u201c%s\u201d." % self.macro_box.currentText())
         else:
             last = latest_recording()
-            self.set_status("Last recording: %s" % os.path.basename(last) if last else
+            self.set_status("Ready: Run repeats %s." % os.path.basename(last) if last else
                             "Press Record, edit one network by hand, press Stop, then Run.")
 
     # -- buttons
     def on_record(self):
+        self.outcome = None
+        self.show_chips(None)
         try:
             record()
             self.log("Recording the scene. Edit one network, then press Stop.")
@@ -457,37 +623,36 @@ class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
                 self.log("The last recording is empty (nothing changed). Record again.")
                 return
         self.busy = True
+        self.outcome = None
+        self.show_chips(None)
         self.refresh()
+        self.set_status("Running\u2026", "accent")
         self.log("")
         try:
-            run(recording, log=self.log, relative=self.relative_box.isChecked())
-            self.set_status("Done. Ctrl+Z undoes the whole run.", "#5b5")
+            result = run(recording, log=self.log, relative=self.relative_box.isChecked())
+            self.show_chips(result)
+            n = len(result["report"]["applied"])
+            self.outcome = ("DONE", "ok")
+            self.set_status("Changed %d network(s). Ctrl+Z undoes the whole Run." % n if n else
+                            "Nothing to change: every match already has it.", "ok")
         except generalize.NoRule as e:
             self.log("No rule: %s." % e.args[0])
             self.log("Nothing was changed. Try recording the edit in smaller steps (see Limits in the README).")
-            self.set_status("No rule (see log).", "#da3")
+            self.outcome = ("NO RULE", "warn")
+            self.set_status("This edit cannot be repeated yet (see the log). Nothing was changed.", "warn")
         except Exception as e:
             self.log("Run failed: %s: %s" % (type(e).__name__, e))
-            self.set_status("Run failed (see log).", "#e55")
+            self.outcome = ("FAILED", "err")
+            self.set_status("Run failed (see the log).", "err")
         finally:
             self.busy = False
-        self.refresh_buttons_only()
-
-    def refresh_buttons_only(self):
-        recording = session.is_recording()
-        self.record_btn.setEnabled(not recording)
-        self.stop_btn.setEnabled(recording)
-        self.run_btn.setEnabled(not recording)
-        self.cancel_btn.setEnabled(recording)
-        self.macro_box.setEnabled(not recording)
-        self.relative_box.setEnabled(True)
-        self.save_btn.setEnabled(not recording and bool(latest_recording()))
-        self.delete_btn.setEnabled(not recording and bool(self.macro_box.currentData()))
+        self.refresh()
 
     def closeEvent(self, event):
         if self.busy:
             event.ignore()  # a Run is applying its changes; it takes a moment
             return
+        self._blink.stop()
         super().closeEvent(event)
 
 

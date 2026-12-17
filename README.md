@@ -4,7 +4,7 @@ Do an edit once by hand, and repeat it on every similar network of the scene.
 
 You have 30 GEOs, and in each one you need to replace `blast1` with a Delete, keep its group and wire it back. Press **Record**, do it in one GEO, press **Stop**, press **Run**: the other 29 get the same edit, each with its own settings, in **one undo step**.
 
-![Record one edit, Run, every similar network gets it](docs/images/demo.gif)
+![Record one edit, Run, every similar network gets it](docs/images/demo.webp)
 
 *Record, add a Subdivide in one GEO, Stop, Run: the five other GEOs get the same Subdivide, wired the same way.*
 
@@ -23,7 +23,7 @@ The recorder does not replay your clicks. It looks at what changed in the networ
 
 ## A bigger example
 
-![One edit repeated on 11 buildings, each on its own values](docs/images/demo_city.gif)
+![One edit repeated on 11 buildings, each on its own values](docs/images/demo_city.webp)
 
 Four city blocks, 2 to 4 buildings each (box → transform → color, merged). In one building, add a PolyBevel and make it 0.6 taller. With **Relative numbers** on, Run gives the 11 other buildings the bevel and **+0.6 on their own height**, including the two other buildings of the block you edited. The ground, which has no such network, is left alone, and one **Ctrl+Z** undoes the whole Run.
 
