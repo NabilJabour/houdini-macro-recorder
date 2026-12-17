@@ -21,6 +21,12 @@ The recorder does not replay your clicks. It looks at what changed in the networ
 - **Several matches per network**: a GEO with three Blasts gets the edit three times.
 - **Every context**: SOP networks, subnets inside GEOs, Solaris LOP networks, DOP / COP networks, and `/obj` itself.
 
+## A bigger example
+
+![One edit repeated on 11 buildings, each on its own values](docs/images/demo_city.gif)
+
+Four city blocks, 2 to 4 buildings each (box → transform → color, merged). In one building, add a PolyBevel and make it 0.6 taller. With **Relative numbers** on, Run gives the 11 other buildings the bevel and **+0.6 on their own height**, including the two other buildings of the block you edited. The ground, which has no such network, is left alone, and one **Ctrl+Z** undoes the whole Run.
+
 ## Requirements
 
 - Houdini 22.0 (tested, Windows). Earlier versions with Python 3 and PySide6 (20.5+), Linux and macOS may work but are not tested yet.
