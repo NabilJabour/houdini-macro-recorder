@@ -4,7 +4,9 @@ Do an edit once by hand, and repeat it on every similar network of the scene.
 
 You have 30 GEOs, and in each one you need to replace `blast1` with a Delete, keep its group and wire it back. Press **Record**, do it in one GEO, press **Stop**, press **Run**: the other 29 get the same edit, each with its own settings, in **one undo step**.
 
-![The Macro Recorder panel](docs/images/panel.png)
+![Record one edit, Run, every similar network gets it](docs/images/demo.gif)
+
+*Record, add a Subdivide in one GEO, Stop, Run: the five other GEOs get the same Subdivide, wired the same way.*
 
 The recorder does not replay your clicks. It looks at what changed in the network (nodes, wires, parameters, flags), turns that into a rule ("the Blast that feeds the output: replace it with a Delete, carry its group over") and finds every node in the scene that fits the rule.
 
@@ -38,6 +40,8 @@ The recorder does not replay your clicks. It looks at what changed in the networ
 To uninstall, delete `packages/macro_recorder.json` in your Houdini preferences folder and remove the shelf tab (right-click > **Remove Tab**; "Delete Shelf" would delete the shelf file itself).
 
 ## Use
+
+![The Macro Recorder panel](docs/images/panel.png)
 
 1. **Record**, then edit **one** network by hand, the way you want all of them.
 2. **Stop**. The log lists what was recorded.

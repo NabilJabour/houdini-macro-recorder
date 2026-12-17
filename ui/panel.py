@@ -252,8 +252,13 @@ def run(recording=None, log=print, relative=False):
         log("Not changed, ambiguous (%d):" % len(amb))
         for r in amb:
             log("  ? %s: %s" % (r["container"], "; ".join(r["reasons"])))
-    log("No match: %d network(s)." % len([r for r in res["containers"]
-                                         if r["status"] == matcher.NO_MATCH and not r.get("notes")]))
+    by_hand = recorded_networks(recording) if edited else set()
+    no_match = [r["container"] for r in res["containers"] if r["status"] == matcher.NO_MATCH and not r.get("notes")]
+    for path in sorted(p for p in no_match if p in by_hand):
+        log("  = %s: edited by hand (already has it)" % path)
+    others = [p for p in no_match if p not in by_hand]
+    if others:
+        log("No match: %d network(s)." % len(others))
     return {"rule": rule, "cached": cached, "result": res, "report": report, "relative": is_relative(rule)}
 
 
