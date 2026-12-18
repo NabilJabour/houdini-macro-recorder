@@ -4,9 +4,9 @@ Do an edit once by hand, and repeat it on every similar network of the scene.
 
 You have 30 GEOs, and in each one you need to replace `blast1` with a Delete, keep its group and wire it back. Press **Record**, do it in one GEO, press **Stop**, press **Run**: the other 29 get the same edit, each with its own settings, in **one undo step**.
 
-![Record one edit, Run, every similar network gets it](docs/images/demo.webp)
+![Record one edit, Run, every similar network gets it](docs/images/macro_recorder_demo.webp)
 
-*Record, add a Subdivide in one GEO, Stop, Run: the five other GEOs get the same Subdivide, wired the same way.*
+*20 GEOs need a Subdivide and a Mountain. Record, add them in one GEO, Stop: the Targets list shows the 19 GEOs it fits. Run: they all get it, in one undo step. [Video (MP4)](docs/videos/macro_recorder_demo.mp4)*
 
 The recorder does not replay your clicks. It looks at what changed in the network (nodes, wires, parameters, flags), turns that into a rule ("the Blast that feeds the output: replace it with a Delete, carry its group over") and finds every node in the scene that fits the rule.
 
@@ -21,12 +21,6 @@ The recorder does not replay your clicks. It looks at what changed in the networ
 - **Several matches per network**: a GEO with three Blasts gets the edit three times.
 - **Appended at the end**: nodes you add after a network's output node go after the output node of every other network, whatever node type ends it (a rubber toy, a pig head, a File SOP...).
 - **Every context**: SOP networks, subnets inside GEOs, Solaris LOP networks, DOP / COP networks, and `/obj` itself.
-
-## A bigger example
-
-![One edit repeated on 11 buildings, each on its own values](docs/images/demo_city.webp)
-
-Four city blocks, 2 to 4 buildings each (box → transform → color, merged). In one building, add a PolyBevel and make it 0.6 taller. With **Relative numbers** on, Run gives the 11 other buildings the bevel and **+0.6 on their own height**, including the two other buildings of the block you edited. The ground, which has no such network, is left alone, and one **Ctrl+Z** undoes the whole Run.
 
 ## Requirements
 
