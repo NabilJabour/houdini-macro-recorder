@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<pythonPanelDocument>
+  <!-- Macro Recorder as a dockable pane tab: New Pane Tab Type > Misc > Python Panel,
+       then pick "Macro Recorder". Found through HOUDINI_PATH (the macro_recorder
+       package puts this folder on it). -->
+  <interface name="macro_recorder" label="Macro Recorder" icon="BUTTONS_record" showNetworkNavigationBar="false" help_url="">
+    <script><![CDATA[
+import os
+import sys
+
+
+def _root():
+    root = os.environ.get("MACRO_RECORDER_ROOT") or hou.getenv("MACRO_RECORDER_ROOT")
+    if not root:
+        try:
+            root = os.path.dirname(os.path.dirname(hou.findFile("python_panels/macro_recorder.pypanel")))
+        except hou.OperationFailed:
+            root = None
+    return root
+
+
+def onCreateInterface():
+    root = _root()
+    if not root:
+        raise RuntimeError("Macro Recorder: set MACRO_RECORDER_ROOT or run install.py (see README)")
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from PySide6 import QtWidgets
+    from ui import panel
+    # Houdini gives the widget it gets back its own style sheet: keep the panel one level down so it keeps its look
+    holder = QtWidgets.QWidget()
+    lay = QtWidgets.QVBoxLayout(holder)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.addWidget(panel.MacroPanel(floating=False))
+    return holder
+]]></script>
+    <includeInPaneTabMenu menu_position="0" create_separator="false"/>
+    <includeInToolbarMenu menu_position="0" create_separator="false"/>
+    <help><![CDATA[Record one edit by hand, Stop, then Run repeats it on every similar network, in one undo step.]]></help>
+  </interface>
+</pythonPanelDocument>

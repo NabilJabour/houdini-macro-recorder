@@ -49,6 +49,8 @@ To uninstall, delete `packages/macro_recorder.json` in your Houdini preferences 
 
 ![The Macro Recorder panel](docs/images/panel.png)
 
+The shelf tool opens it as a floating window. To dock it in your layout instead, open a pane tab's **+** menu and pick **Macro Recorder** (a Python Panel).
+
 1. **Record**, then edit **one** network by hand, the way you want all of them.
 2. **Stop**. The log lists what was recorded.
 3. **Run**. Every network where the edit fits gets it, in one undo step: **Ctrl+Z** undoes the whole run. The log lists what changed, and why the other networks were left alone (no match, ambiguous, already done).

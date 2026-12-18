@@ -279,14 +279,18 @@ if QtWidgets is not None:
 
 
 class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, floating=True):
+        """floating: a tool window over Houdini (shelf tool); False when docked in a
+        Python Panel pane tab (python_panels/macro_recorder.pypanel)."""
         super().__init__(parent)
         self.setObjectName("MacroPanel")
         self.setAttribute(QtCore.Qt.WA_StyledBackground, True)
         self.setWindowTitle("Macro Recorder")
-        self.setWindowFlags(self.windowFlags() | QtCore.Qt.Tool)
+        if floating:
+            self.setWindowFlags(self.windowFlags() | QtCore.Qt.Tool)
         self.setStyleSheet(style.SHEET)
-        self.resize(460, 660)
+        if floating:
+            self.resize(460, 660)
         self.busy = False
         self.outcome = None  # (pill text, tone) of the last Run, until the next Record or macro change
 
