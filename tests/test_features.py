@@ -7,6 +7,9 @@
   C. other contexts: a LOP network (Solaris), a SOP subnet inside a GEO, and the
      /obj level itself (Object category)
   D. macro library: save, list, run a saved macro in another scene, delete
+  E. loose anchor: nodes appended after the output node of one GEO go after the
+     output node of every GEO, whatever node type ends it; a second Run adds nothing
+  F. picked targets: Run on the networks the user picked (a GEO, or a node in it)
 
     hython macro_recorder/tests/test_features.py
 """
@@ -211,6 +214,70 @@ def test_library(tmp, libdir):
     check(panel.list_macros() == [] and not os.path.exists(panel.rule_path(path)), "deleted with its rule")
 
 
+def test_loose(tmp):
+    print("E. loose anchor (appended after the output node)")
+    new_scene(tmp, "loose" + EXT)
+    obj = hou.node("/obj")
+    kinds = ["testgeometry_templatebody", "testgeometry_rubbertoy", "testgeometry_pighead", "testgeometry_rubbertoy"]
+    for i, k in enumerate(kinds):
+        g = obj.createNode("geo", "geo%d" % (i + 1))
+        src = g.createNode(k)
+        src.setDisplayFlag(True)
+        if i == 3:  # this one ends with a Null after the toy
+            n = g.createNode("null", "OUT")
+            n.setInput(0, src)
+            n.setDisplayFlag(True)
+            n.setRenderFlag(True)
+    panel.record()
+    g1 = hou.node("/obj/geo1")
+    noise = g1.createNode("attribnoise::2.0")
+    noise.setInput(0, g1.children()[0])
+    noise.parm("amplitude").set(0.25)
+    peak = g1.createNode("peak")
+    peak.setInput(0, noise)
+    peak.setDisplayFlag(True)
+    peak.setRenderFlag(True)
+    panel.stop()
+    out = panel.run(log=quiet)
+    check(out["rule"]["match"]["loose_anchor"] == "output_node", "the rule knows the edit was appended at the end")
+    check(sorted(out["report"]["applied"]) == ["/obj/geo2", "/obj/geo3", "/obj/geo4"],
+          "the 3 other GEOs get it: %s" % sorted(out["report"]["applied"]))
+    check(sorted(out["loose"]) == ["/obj/geo2", "/obj/geo3", "/obj/geo4"], "all 3 matched by place")
+    ok = True
+    for i in (2, 3, 4):
+        g = hou.node("/obj/geo%d" % i)
+        d = g.displayNode()
+        up = d.inputs()[0] if d.inputs() else None
+        before = up.inputs()[0] if up is not None and up.inputs() else None
+        want = "null" if i == 4 else kinds[i - 1]
+        ok = ok and d.type().name() == "peak" and up.type().nameComponents()[2] == "attribnoise" \
+            and before is not None and before.type().name() == want \
+            and abs(up.parm("amplitude").eval() - 0.25) < 1e-6
+    check(ok, "each ends with attribnoise > peak after its own output node, amplitude 0.25")
+    again = panel.run(log=quiet)
+    check(not again["report"]["applied"], "a second Run adds nothing: %s" % sorted(again["report"]["applied"]))
+
+
+def test_targets(tmp):
+    print("F. picked targets")
+    new_scene(tmp, "targets" + EXT)
+    for i in range(1, 5):
+        g = hou.node("/obj").createNode("geo", "geo%d" % i)
+        chain(g, i)
+    panel.record()
+    hou.node("/obj/geo1/blast").parm("negate").set(1)
+    panel.stop()
+    out = panel.run(log=quiet, targets=["/obj/geo2", "/obj/geo4/blast", "/obj/nothing_here"])
+    check(sorted(out["report"]["applied"]) == ["/obj/geo2", "/obj/geo4"],
+          "only the picked GEOs (one picked by a node inside it): %s" % sorted(out["report"]["applied"]))
+    negs = [hou.node("/obj/geo%d/blast" % i).parm("negate").eval() for i in range(1, 5)]
+    check(negs == [1, 1, 0, 1], "geo3 was not picked, left alone: %s" % negs)
+    check(out["result"]["not_networks"] == ["/obj/nothing_here"], "a path that is no node is reported")
+    pv = panel.preview()
+    check("/obj/geo3" in pv["exact"] and "/obj/geo1" not in pv["exact"],
+          "the preview (auto) lists geo3, not the one edited by hand: %s" % pv["exact"])
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="macro_features_")
     libdir = os.path.join(tmp, "library")
@@ -219,6 +286,8 @@ def main():
         test_paths(tmp)
         test_contexts(tmp)
         test_library(tmp, libdir)
+        test_loose(tmp)
+        test_targets(tmp)
     finally:
         hou.hipFile.clear(suppress_save_prompt=True)
         shutil.rmtree(tmp, ignore_errors=True)

@@ -20,7 +20,7 @@ import re
 
 import hou
 
-RULE = json.loads('{"actions": [{"action": "replace", "from_output": 0, "from_role": "", "new_role": "new_delete", "new_type": "delete", "parm": "", "role": "blast", "to_input": 0, "to_role": "", "value": ""}], "description": "Recorded edit around a blast node, repeated by code: replace blast with a delete.", "match": {"category": "Sop", "container_type": "geo", "roles": [{"downstream_types": [], "node_type": "blast", "position": "has_outputs", "relation": {"index": 0, "kind": "none", "role": ""}, "role": "blast", "upstream_types": []}]}, "name": "blast_replace", "parm_map": [{"from_parm": "group", "from_role": "blast", "to_parm": "group", "to_role": "new_delete", "value_map": []}, {"from_parm": "removegrp", "from_role": "blast", "to_parm": "removegrp", "to_role": "new_delete", "value_map": [{"from": "0", "to": "1"}, {"from": "*", "to": "*"}]}, {"from_parm": "grouptype", "from_role": "blast", "to_parm": "entity", "to_role": "new_delete", "value_map": [{"from": "guess", "to": "primitive"}, {"from": "breakpoints", "to": ""}, {"from": "edges", "to": "edge"}, {"from": "points", "to": "point"}, {"from": "prims", "to": "primitive"}]}, {"from_parm": "negate", "from_role": "blast", "to_parm": "negate", "to_role": "new_delete", "value_map": [{"from": "1", "to": "keep"}, {"from": "0", "to": "dele"}]}]}')
+RULE = json.loads('{"actions": [{"action": "replace", "from_output": 0, "from_role": "", "new_role": "new_delete", "new_type": "delete", "parm": "", "role": "blast", "to_input": 0, "to_role": "", "value": ""}], "description": "Recorded edit around a blast node, repeated by code: replace blast with a delete.", "match": {"category": "Sop", "container_type": "geo", "loose_anchor": "", "roles": [{"downstream_types": [], "node_type": "blast", "position": "has_outputs", "relation": {"index": 0, "kind": "none", "role": ""}, "role": "blast", "upstream_types": []}]}, "name": "blast_replace", "parm_map": [{"from_parm": "group", "from_role": "blast", "to_parm": "group", "to_role": "new_delete", "value_map": []}, {"from_parm": "removegrp", "from_role": "blast", "to_parm": "removegrp", "to_role": "new_delete", "value_map": [{"from": "0", "to": "1"}, {"from": "*", "to": "*"}]}, {"from_parm": "grouptype", "from_role": "blast", "to_parm": "entity", "to_role": "new_delete", "value_map": [{"from": "guess", "to": "primitive"}, {"from": "breakpoints", "to": ""}, {"from": "edges", "to": "edge"}, {"from": "points", "to": "point"}, {"from": "prims", "to": "primitive"}]}, {"from_parm": "negate", "from_role": "blast", "to_parm": "negate", "to_role": "new_delete", "value_map": [{"from": "1", "to": "keep"}, {"from": "0", "to": "dele"}]}]}')
 
 
 # ---------------------------------------------------------------- hparms
@@ -415,8 +415,14 @@ Each container gets a status:
              user, never edited automatically
   no_match   no node passes all selectors (near misses are listed), or every
              instance is already done
+A rule whose recorded edit was appended after the network's output node
+(match.loose_anchor = "output_node") also fits a network that has no anchor of
+the recorded type: the edit goes after that network's own output node, and the
+result is flagged "loose".
 Nothing in the scene is changed.
 """
+
+import copy
 
 import hou
 
@@ -665,15 +671,75 @@ def already_applied(rule, roles):
     return None
 
 
+
+# ----------------------------------------------------------------- loose anchor
+
+def loose_rule(rule):
+    """The rule with its anchor found by place (match.loose_anchor) instead of by
+    type, or None when the rule has no loose form."""
+    pos = rule["match"].get("loose_anchor") or ""
+    if not pos:
+        return None
+    r = copy.deepcopy(rule)
+    sel = r["match"]["roles"][0]
+    sel["node_type"], sel["position"] = "*", pos
+    sel["upstream_types"], sel["downstream_types"] = [], []
+    return r
+
+
+def appended_types(rule):
+    """Types of the nodes the rule chains after its anchor, first to last."""
+    cur, out = rule["match"]["roles"][0]["role"], []
+    for act in rule["actions"]:
+        if act["action"] == "insert_after" and act["role"] == cur:
+            out.append(act["new_type"])
+            cur = act["new_role"]
+    return out
+
+
+def ends_with(container, types):
+    """True when the network's output node and the nodes above it (input 0) are of
+    `types`, last type at the output: a loose rule already ran there."""
+    node = output_node(container)
+    for t in reversed(types):
+        if node is None or not type_matches(node, t):
+            return False
+        ins = node.inputs()
+        node = ins[0] if ins else None
+    return bool(types)
+
+
 # ----------------------------------------------------------------- matching
 
-def match_container(container, rule, skip_nodes=None, mark=None):
+def match_container(container, rule, skip_nodes=None, mark=None, loose=True):
     """Score one container. Returns a result dict (see module doc).
 
     skip_nodes: node paths the user edited by hand in the recording: an instance
                 that would change one of them is left alone.
     mark:       userData key of a relative rule: an instance whose relative
-                targets carry it already got the change (a second Run)."""
+                targets carry it already got the change (a second Run).
+    loose:      when no node of the anchor type fits and the rule has a loose
+                anchor, match by place (res["loose"] = True; apply with
+                loose_rule(rule))."""
+    res = _match_container(container, rule, skip_nodes, mark)
+    if not loose or res["status"] != NO_MATCH or res["notes"] or any(c["score"] >= 1.0 for c in res["candidates"]):
+        return res
+    lr = loose_rule(rule)
+    if lr is None:
+        return res
+    types = appended_types(rule)
+    if ends_with(container, types):
+        res["notes"].append("already ends with %s" % " > ".join(types))
+        res["reasons"] = list(res["notes"])
+        return res
+    lres = _match_container(container, lr, skip_nodes, mark)
+    if lres["status"] == NO_MATCH:
+        return res
+    lres["loose"] = True
+    return lres
+
+
+def _match_container(container, rule, skip_nodes=None, mark=None):
     anchor_sel = rule["match"]["roles"][0]
     out = output_node(container)
     cands = []
@@ -749,14 +815,40 @@ def match_container(container, rule, skip_nodes=None, mark=None):
     return res
 
 
-def match_scene(rule, root="/", skip_nodes=None, mark=None):
-    """Match every network of the rule's category under root. Returns {"rule",
-    "containers": [...], "exact": [paths], "ambiguous": [paths], "no_match": [paths]}."""
+def container_of(node, category):
+    """The network a picked node stands for: the node itself when its children are
+    of `category` (a GEO for SOPs), else the network it sits in."""
+    while node is not None:
+        locked = node.isLockedHDA() if hasattr(node, "isLockedHDA") else False
+        if child_category(node) == category and not locked:
+            return node
+        node = node.parent()
+    return None
+
+
+def match_scene(rule, root="/", skip_nodes=None, mark=None, only=None):
+    """Match every network of the rule's category under root, or only the networks
+    in `only` (paths of networks or of nodes in them, picked by the user). Returns
+    {"rule", "containers": [...], "exact": [paths], "ambiguous": [paths],
+    "no_match": [paths], "loose": [paths], "not_networks": [paths]}."""
     ctype = rule["match"].get("container_type") or "*"
     cat = hparms.rule_category(rule)
+    bad = []
     with hparms.category(cat):
-        results = [match_container(c, rule, skip_nodes, mark) for c in iter_containers(root, ctype, cat)]
-    out = {"rule": rule["name"], "containers": results}
+        if only is None:
+            conts = list(iter_containers(root, ctype, cat))
+        else:
+            conts, seen = [], set()
+            for p in only:
+                c = container_of(hou.node(p), cat)
+                if c is None:
+                    bad.append(p)
+                elif c.path() not in seen:
+                    seen.add(c.path())
+                    conts.append(c)
+        results = [match_container(c, rule, skip_nodes, mark) for c in conts]
+    out = {"rule": rule["name"], "category": cat, "containers": results, "not_networks": bad,
+           "loose": [r["container"] for r in results if r.get("loose") and r["status"] != NO_MATCH]}
     for status in (EXACT, AMBIGUOUS, NO_MATCH):
         out[status] = [r["container"] for r in results if r["status"] == status]
     return out
@@ -1068,14 +1160,16 @@ def _instance_roles(container, rule, anchor_path):
 
 
 def _anchors_for(container, rule, pick, skip_nodes, mark):
-    """Anchor paths to apply the rule to in this container. (anchors, reason)."""
+    """Anchor paths to apply the rule to in this container, and the rule to apply
+    there (the loose form when the network matched by place). (anchors, rule, reason)."""
     if pick:
-        return [pick], None
+        return [pick], rule, None
     res = match_container(container, rule, skip_nodes, mark)
     if res["status"] != EXACT:
-        return None, "%s: %s" % (res["status"], "; ".join(res["reasons"]))
+        return None, rule, "%s: %s" % (res["status"], "; ".join(res["reasons"]))
+    used = matcher.loose_rule(rule) if res.get("loose") else rule
     a_role = rule["match"]["roles"][0]["role"]
-    return [inst[a_role] for inst in res["instances"]], None
+    return [inst[a_role] for inst in res["instances"]], used, None
 
 
 def apply_rule(rule, containers, picks=None, label=None, mark=None, skip_nodes=None):
@@ -1098,17 +1192,17 @@ def apply_rule(rule, containers, picks=None, label=None, mark=None, skip_nodes=N
             if container is None:
                 report["skipped"][path] = "container not found"
                 continue
-            anchors, reason = _anchors_for(container, rule, picks.get(path), skip_nodes, mark)
+            anchors, used, reason = _anchors_for(container, rule, picks.get(path), skip_nodes, mark)
             if anchors is None:
                 report["skipped"][path] = reason
                 continue
             done, notes = [], []
             for anchor in anchors:
-                roles, reason = _instance_roles(container, rule, anchor)
+                roles, reason = _instance_roles(container, used, anchor)
                 if roles is None:
                     notes.append(reason)
                     continue
-                lines = [_ACTIONS[act["action"]](container, act, roles, rule) for act in rule["actions"]]
+                lines = [_ACTIONS[act["action"]](container, act, roles, used) for act in used["actions"]]
                 if mark:
                     for r in adds:
                         if r in roles:

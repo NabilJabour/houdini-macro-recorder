@@ -19,6 +19,7 @@ The recorder does not replay your clicks. It looks at what changed in the networ
 - **Relative changes**: `ty + 0.5` on top of each network's own value instead of the same value everywhere.
 - **Node paths** in values follow each network: an Object Merge pointing at `/obj/geo1/OUT` becomes `/obj/geo7/OUT` in geo7, `ch("../toy1/ty")` refers to each network's own toy, whatever it is called.
 - **Several matches per network**: a GEO with three Blasts gets the edit three times.
+- **Appended at the end**: nodes you add after a network's output node go after the output node of every other network, whatever node type ends it (a rubber toy, a pig head, a File SOP...).
 - **Every context**: SOP networks, subnets inside GEOs, Solaris LOP networks, DOP / COP networks, and `/obj` itself.
 
 ## A bigger example
@@ -56,6 +57,10 @@ The shelf tool opens it as a floating window. To dock it in your layout instead,
 3. **Run**. Every network where the edit fits gets it, in one undo step: **Ctrl+Z** undoes the whole run. The log lists what changed, and why the other networks were left alone (no match, ambiguous, already done).
 
 The nodes you edited by hand are never edited again, and running a macro twice never doubles it (no second Delete, no second `+ 0.5`).
+
+**Targets.** The **Targets** list shows every network of the scene and what Run would do there (fits, fits after its output, ambiguous, has it already, no match).
+- **Auto** (default): Run changes every network that fits; they are the ticked ones.
+- **Pick**: Run changes only the networks you tick. Untick or tick a box, drag nodes or GEOs from the Network Editor onto the list, or select them in Houdini and press **Add selected**: each picks the network it belongs to. A picked network still has to fit the macro; the log says why when it does not.
 
 **Macro library.** The **Macro** list at the top holds the last recording and your saved macros. **Save...** keeps the last recording under a name; **Delete** removes a saved one. Saved macros work in any scene and any session. They live in `$HOUDINI_USER_PREF_DIR/macro_recorder/library`; set `MACRO_RECORDER_LIBRARY` to a shared folder to share them with a team.
 
@@ -106,8 +111,8 @@ Run with `hython` from Houdini's `bin` folder; the test scene is built on first 
 hython tests/test_recorder.py   # snapshots, diff, shelf, install
 hython tests/test_rule.py       # 30-GEO scene: rule, dry run, apply, undo, exported script
 hython tests/test_panel.py      # panel logic: swap, insert, parameters, relative numbers
-hython tests/test_features.py   # several matches, node paths, LOP / subnet / OBJ, macro library
-hython tests/test_panel_qt.py   # the window: buttons, Cancel, Run, a refused edit
+hython tests/test_features.py   # several matches, node paths, LOP / subnet / OBJ, macro library, appended at the end, picked targets
+hython tests/test_panel_qt.py   # the window: buttons, Cancel, Run, a refused edit, the Targets list
 ```
 
 

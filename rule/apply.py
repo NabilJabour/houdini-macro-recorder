@@ -207,14 +207,16 @@ def _instance_roles(container, rule, anchor_path):
 
 
 def _anchors_for(container, rule, pick, skip_nodes, mark):
-    """Anchor paths to apply the rule to in this container. (anchors, reason)."""
+    """Anchor paths to apply the rule to in this container, and the rule to apply
+    there (the loose form when the network matched by place). (anchors, rule, reason)."""
     if pick:
-        return [pick], None
+        return [pick], rule, None
     res = match_container(container, rule, skip_nodes, mark)
     if res["status"] != EXACT:
-        return None, "%s: %s" % (res["status"], "; ".join(res["reasons"]))
+        return None, rule, "%s: %s" % (res["status"], "; ".join(res["reasons"]))
+    used = matcher.loose_rule(rule) if res.get("loose") else rule
     a_role = rule["match"]["roles"][0]["role"]
-    return [inst[a_role] for inst in res["instances"]], None
+    return [inst[a_role] for inst in res["instances"]], used, None
 
 
 def apply_rule(rule, containers, picks=None, label=None, mark=None, skip_nodes=None):
@@ -237,17 +239,17 @@ def apply_rule(rule, containers, picks=None, label=None, mark=None, skip_nodes=N
             if container is None:
                 report["skipped"][path] = "container not found"
                 continue
-            anchors, reason = _anchors_for(container, rule, picks.get(path), skip_nodes, mark)
+            anchors, used, reason = _anchors_for(container, rule, picks.get(path), skip_nodes, mark)
             if anchors is None:
                 report["skipped"][path] = reason
                 continue
             done, notes = [], []
             for anchor in anchors:
-                roles, reason = _instance_roles(container, rule, anchor)
+                roles, reason = _instance_roles(container, used, anchor)
                 if roles is None:
                     notes.append(reason)
                     continue
-                lines = [_ACTIONS[act["action"]](container, act, roles, rule) for act in rule["actions"]]
+                lines = [_ACTIONS[act["action"]](container, act, roles, used) for act in used["actions"]]
                 if mark:
                     for r in adds:
                         if r in roles:

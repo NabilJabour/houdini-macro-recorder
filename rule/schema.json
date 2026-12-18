@@ -27,6 +27,11 @@
           "type": "string",
           "description": "Optional. Node category of the nodes inside the network: Sop (default), Lop, Dop, Cop, Vop, Object, Driver..."
         },
+        "loose_anchor": {
+          "type": "string",
+          "enum": ["", "output_node"],
+          "description": "Optional. output_node: the recorded edit was appended after the network's output node, so a network with no anchor of the recorded type still takes the edit after its own output node, whatever its type. Empty: the anchor type must match."
+        },
         "roles": {
           "type": "array",
           "minItems": 1,

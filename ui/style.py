@@ -69,6 +69,29 @@ SHEET = """
 }}
 #MacroPanel QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
 
+#MacroPanel QTreeWidget {{
+    background: {BG}; color: {TEXT}; border: 1px solid {BORDER}; border-radius: 8px; padding: 4px 2px;
+    font-size: 12px; outline: 0;
+}}
+#MacroPanel QTreeWidget[dropping="true"] {{ border: 1px dashed {ACCENT}; }}
+#MacroPanel QTreeWidget:disabled {{ color: {FAINT}; }}
+#MacroPanel QTreeWidget::item {{ min-height: 24px; border: none; }}
+#MacroPanel QTreeWidget::item:selected {{ background: {SURFACE_HI}; color: {TEXT}; }}
+#MacroPanel QTreeWidget::item:hover {{ background: {SURFACE}; }}
+#MacroPanel QTreeWidget::indicator {{
+    width: 14px; height: 14px; border-radius: 4px; border: 1px solid {FAINT}; background: {BG};
+}}
+#MacroPanel QTreeWidget::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
+#MacroPanel QPushButton#seg {{
+    min-height: 26px; padding: 0 12px; border-radius: 0; background: {BG}; color: {MUTED};
+    font-size: 12px; font-weight: 600;
+}}
+#MacroPanel QPushButton#seg[pos="l"] {{ border-top-left-radius: 7px; border-bottom-left-radius: 7px; }}
+#MacroPanel QPushButton#seg[pos="r"] {{
+    border-top-right-radius: 7px; border-bottom-right-radius: 7px; border-left: none;
+}}
+#MacroPanel QPushButton#seg:checked {{ background: {SURFACE_HI}; color: {TEXT}; }}
+
 #MacroPanel QPlainTextEdit {{
     background: {CONSOLE}; color: {TEXT}; border: 1px solid {BORDER}; border-radius: 10px;
     padding: 8px; font-family: Consolas, "DejaVu Sans Mono", Menlo, monospace; font-size: 12px;
@@ -133,6 +156,8 @@ def log_html(text):
     color, weight = TEXT, 400
     if s.startswith("+ "):
         color = GREEN
+    elif s.startswith("~ "):
+        color = ACCENT
     elif s.startswith("= ") or s.startswith("Recording:") or s.startswith("Rule built") or s.startswith("Rule "):
         color = MUTED
     elif s.startswith("? ") or s.startswith("Not changed") or s.startswith("skipped") or s.startswith("No match"):

@@ -493,9 +493,35 @@ def _derive(recording, relative):
     rule = {"name": "%s_%s" % (a_type, "_".join(verbs))[:60],
             "description": "Recorded edit around a %s node, repeated by code: %s."
                            % (a_type, "; ".join(_describe(a) for a in actions)),
-            "match": {"container_type": ctype, "roles": roles},
+            "match": {"container_type": ctype, "roles": roles,
+                      "loose_anchor": "output_node" if _appended_at_output(g, anchor, a_name, actions) else ""},
             "actions": actions, "parm_map": parm_map}
     return rule, None
+
+
+def _output_before(g):
+    """The network's output node before the edit: Output SOP #0, else the display node."""
+    outs = [p for p, n in g.kids.items() if hparms.short_type(n["type"]) == "output"]
+    for p in outs:
+        idx = ((g.kids[p].get("parms") or {}).get("outputidx") or {}).get("value", 0)
+        if not idx:
+            return p
+    shown = [p for p, n in g.kids.items() if (n.get("flags") or {}).get("display")]
+    return shown[0] if len(shown) == 1 else None
+
+
+def _appended_at_output(g, anchor, a_name, actions):
+    """True when the edit only appended new nodes after the network's output node
+    (the anchor) and left the anchor itself alone: then where the edit goes matters,
+    not the anchor's type, and networks ending in another node type take it too."""
+    if anchor != _output_before(g) or g.consumers[anchor]:
+        return False
+    for a in actions:
+        if a["action"] == "insert_after" and a["role"] == a_name:
+            continue
+        if a_name in (a["role"], a["from_role"], a["to_role"]):
+            return False
+    return any(a["action"] == "insert_after" and a["role"] == a_name for a in actions)
 
 
 def _describe(a):
