@@ -27,6 +27,15 @@
           "type": "string",
           "description": "Optional. Node category of the nodes inside the network: Sop (default), Lop, Dop, Cop, Vop, Object, Driver..."
         },
+        "place": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional. Where the anchor sat in the recorded network, for networks the user picks by hand that do not fit by node type: the edit goes at the same place. anchor: output_node, directly_upstream_of_output or empty (no place). output_role: the role that was the network's output node, if any.",
+          "properties": {
+            "anchor": {"type": "string", "enum": ["", "output_node", "directly_upstream_of_output"]},
+            "output_role": {"type": "string"}
+          }
+        },
         "loose_anchor": {
           "type": "string",
           "enum": ["", "output_node"],

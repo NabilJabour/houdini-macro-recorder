@@ -2,11 +2,11 @@
 
 Do an edit once by hand, and repeat it on every similar network of the scene.
 
-You have 30 GEOs, and in each one you need to replace `blast1` with a Delete, keep its group and wire it back. Press **Record**, do it in one GEO, press **Stop**, press **Run**: the other 29 get the same edit, each with its own settings, in **one undo step**.
+You have 30 GEOs, and in each one you need to replace `blast1` with a Delete, keep its group and wire it back. Press **Record**, do it in one GEO, press **Stop**, drag the other GEOs into **Targets**, press **Run**: the 29 get the same edit, each with its own settings, in **one undo step**.
 
 ![Record one edit, Run, every similar network gets it](docs/images/macro_recorder_demo.webp)
 
-*20 GEOs need a Subdivide and a Mountain. Record, add them in one GEO, Stop: the Targets list shows the 19 GEOs it fits. Run: they all get it, in one undo step. [Video (MP4)](docs/videos/macro_recorder_demo.mp4)*
+*20 GEOs need a Subdivide and a Mountain. Record, add them in one GEO, Stop, then select the other 19 GEOs and drag them into Targets. Run: the 19 others get it, in one undo step. [Video (MP4)](docs/videos/macro_recorder_demo.mp4)*
 
 The recorder does not replay your clicks. It looks at what changed in the network (nodes, wires, parameters, flags), turns that into a rule ("the Blast that feeds the output: replace it with a Delete, carry its group over") and finds every node in the scene that fits the rule.
 
@@ -48,13 +48,12 @@ The shelf tool opens it as a floating window. To dock it in your layout instead,
 
 1. **Record**, then edit **one** network by hand, the way you want all of them.
 2. **Stop**. The log lists what was recorded.
-3. **Run**. Every network where the edit fits gets it, in one undo step: **Ctrl+Z** undoes the whole run. The log lists what changed, and why the other networks were left alone (no match, ambiguous, already done).
+3. **Drop** the networks to change into **Targets**: select them in the Network Editor and drag them in (GEOs, or any node inside them), or select them and press **Add selected**.
+4. **Run**. The networks in Targets get the edit, in one undo step: **Ctrl+Z** undoes the whole run. The log lists what changed, and why a network was left alone (won't fit, ambiguous, already done).
 
 The nodes you edited by hand are never edited again, and running a macro twice never doubles it (no second Delete, no second `+ 0.5`).
 
-**Targets.** The **Targets** list shows every network of the scene and what Run would do there (fits, fits after its output, ambiguous, has it already, no match).
-- **Auto** (default): Run changes every network that fits; they are the ticked ones.
-- **Pick**: Run changes only the networks you tick. Untick or tick a box, drag nodes or GEOs from the Network Editor onto the list, or select them in Houdini and press **Add selected**: each picks the network it belongs to. A picked network still has to fit the macro; the log says why when it does not.
+**Targets.** Run only touches the networks you drop into **Targets**; nothing is picked for you. A dropped node stands for the network it is in, so you can drag a GEO or any node inside it. Each row says what Run would do there: fits, fits after its output, same place (built differently), has it already, edited by hand, won't fit (the reason is in the tooltip). **×** removes a row, **Clear** empties the list, and a new **Record** starts with an empty list.
 
 **Macro library.** The **Macro** list at the top holds the last recording and your saved macros. **Save...** keeps the last recording under a name; **Delete** removes a saved one. Saved macros work in any scene and any session. They live in `$HOUDINI_USER_PREF_DIR/macro_recorder/library`; set `MACRO_RECORDER_LIBRARY` to a shared folder to share them with a team.
 
@@ -106,7 +105,7 @@ hython tests/test_recorder.py   # snapshots, diff, shelf, install
 hython tests/test_rule.py       # 30-GEO scene: rule, dry run, apply, undo, exported script
 hython tests/test_panel.py      # panel logic: swap, insert, parameters, relative numbers
 hython tests/test_features.py   # several matches, node paths, LOP / subnet / OBJ, macro library, appended at the end, picked targets
-hython tests/test_panel_qt.py   # the window: buttons, Cancel, Run, a refused edit, the Targets list
+hython tests/test_panel_qt.py   # the window: buttons, Cancel, dropped Targets, Run, a refused edit
 ```
 
 

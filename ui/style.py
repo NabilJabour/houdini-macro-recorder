@@ -73,24 +73,12 @@ SHEET = """
     background: {BG}; color: {TEXT}; border: 1px solid {BORDER}; border-radius: 8px; padding: 4px 2px;
     font-size: 12px; outline: 0;
 }}
-#MacroPanel QTreeWidget[dropping="true"] {{ border: 1px dashed {ACCENT}; }}
+#MacroPanel QTreeWidget[empty="true"] {{ border: 1px dashed {FAINT}; }}
+#MacroPanel QTreeWidget[dropping="true"] {{ border: 1px dashed {ACCENT}; background: {SURFACE}; }}
 #MacroPanel QTreeWidget:disabled {{ color: {FAINT}; }}
 #MacroPanel QTreeWidget::item {{ min-height: 24px; border: none; }}
 #MacroPanel QTreeWidget::item:selected {{ background: {SURFACE_HI}; color: {TEXT}; }}
 #MacroPanel QTreeWidget::item:hover {{ background: {SURFACE}; }}
-#MacroPanel QTreeWidget::indicator {{
-    width: 14px; height: 14px; border-radius: 4px; border: 1px solid {FAINT}; background: {BG};
-}}
-#MacroPanel QTreeWidget::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
-#MacroPanel QPushButton#seg {{
-    min-height: 26px; padding: 0 12px; border-radius: 0; background: {BG}; color: {MUTED};
-    font-size: 12px; font-weight: 600;
-}}
-#MacroPanel QPushButton#seg[pos="l"] {{ border-top-left-radius: 7px; border-bottom-left-radius: 7px; }}
-#MacroPanel QPushButton#seg[pos="r"] {{
-    border-top-right-radius: 7px; border-bottom-right-radius: 7px; border-left: none;
-}}
-#MacroPanel QPushButton#seg:checked {{ background: {SURFACE_HI}; color: {TEXT}; }}
 
 #MacroPanel QPlainTextEdit {{
     background: {CONSOLE}; color: {TEXT}; border: 1px solid {BORDER}; border-radius: 10px;
@@ -170,9 +158,9 @@ def log_html(text):
 
 
 class Steps(QtWidgets.QWidget):
-    """Record > Edit one network > Stop > Run, with the current step lit."""
+    """Record > Edit one network > Stop > Drop the targets > Run, with the current step lit."""
 
-    LABELS = ("Record", "Edit one", "Stop", "Run")
+    LABELS = ("Record", "Edit one", "Stop", "Drop", "Run")
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -181,7 +169,7 @@ class Steps(QtWidgets.QWidget):
         self.setMinimumHeight(48)
 
     def set_step(self, current, tone="accent"):
-        """current: index of the step to do now (4 = all done)."""
+        """current: index of the step to do now (len(LABELS) = all done)."""
         if (current, tone) != (self.current, self.tone):
             self.current, self.tone = current, tone
             self.update()

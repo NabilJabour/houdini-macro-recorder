@@ -289,6 +289,69 @@ def loose_rule(rule):
     return r
 
 
+def place_rule(rule):
+    """The rule with its anchor found by place (where it sat relative to the
+    output node in the recording) and the output role as whatever ends the
+    network: for networks the user picked that do not fit by node type. None
+    when the recording gives no such place."""
+    place = rule["match"].get("place") or {}
+    if not place.get("anchor"):
+        return None
+    r = copy.deepcopy(rule)
+    for sel in r["match"]["roles"]:
+        if sel is r["match"]["roles"][0]:
+            sel["node_type"], sel["position"] = "*", place["anchor"]
+        elif sel["role"] == place.get("output_role"):
+            sel["node_type"], sel["position"] = "*", "output_node"
+        else:
+            continue
+        sel["upstream_types"], sel["downstream_types"] = [], []
+    return r
+
+
+def _insert_chains(rule):
+    """[(action, ref role, [new types])]: each insert_before / insert_after on a
+    matched role and the nodes chained after the new node."""
+    out = []
+    for act in rule["actions"]:
+        if act["action"] not in ("insert_before", "insert_after") or act["role"].startswith("new_"):
+            continue
+        types, cur = [act["new_type"]], act["new_role"]
+        for nxt in rule["actions"]:
+            if nxt["action"] == "insert_after" and nxt["role"] == cur:
+                types.append(nxt["new_type"])
+                cur = nxt["new_role"]
+        out.append((act["action"], act["role"], types))
+    return out
+
+
+def chain_in_place(rule, roles):
+    """True when the nodes the rule inserts are already there, next to the same
+    node (a second Run on a network matched by place)."""
+    chains = _insert_chains(rule)
+    if not chains:
+        return False
+    for kind, role, types in chains:
+        node = roles.get(role)
+        if node is None:
+            return False
+        if kind == "insert_before":  # ... -> types[0] -> ... -> types[-1] -> node
+            cur = node
+            for t in reversed(types):
+                ins = cur.inputs()
+                cur = ins[0] if ins else None
+                if cur is None or not type_matches(cur, t):
+                    return False
+        else:  # node -> types[0] -> ... -> types[-1]
+            cur = node
+            for t in types:
+                outs = [c.outputNode() for c in cur.outputConnections()]
+                cur = outs[0] if len(outs) == 1 else None
+                if cur is None or not type_matches(cur, t):
+                    return False
+    return True
+
+
 def appended_types(rule):
     """Types of the nodes the rule chains after its anchor, first to last."""
     cur, out = rule["match"]["roles"][0]["role"], []
@@ -313,7 +376,7 @@ def ends_with(container, types):
 
 # ----------------------------------------------------------------- matching
 
-def match_container(container, rule, skip_nodes=None, mark=None, loose=True):
+def match_container(container, rule, skip_nodes=None, mark=None, loose=True, forced=False):
     """Score one container. Returns a result dict (see module doc).
 
     skip_nodes: node paths the user edited by hand in the recording: an instance
@@ -322,7 +385,38 @@ def match_container(container, rule, skip_nodes=None, mark=None, loose=True):
                 targets carry it already got the change (a second Run).
     loose:      when no node of the anchor type fits and the rule has a loose
                 anchor, match by place (res["loose"] = True; apply with
-                loose_rule(rule))."""
+                loose_rule(rule)).
+    forced:     the user picked this network: when nothing fits by type, put the
+                edit at the same place as in the recording (res["place"] = True;
+                apply with place_rule(rule))."""
+    res = _match_loose(container, rule, skip_nodes, mark, loose)
+    if not forced or res["status"] != NO_MATCH or res["notes"] or any(c["score"] >= 1.0 for c in res["candidates"]):
+        return res
+    pr = place_rule(rule)
+    if pr is None:
+        return res
+    pres = _match_container(container, pr, skip_nodes, mark)
+    if pres["status"] == NO_MATCH:
+        return res
+    a_role = rule["match"]["roles"][0]["role"]
+    keep = []
+    for inst in pres["instances"]:
+        roles = {k: hou.node(v) for k, v in inst.items()}
+        if chain_in_place(pr, roles):
+            pres["notes"].append("%s: already has it" % roles[a_role].name())
+        else:
+            keep.append(inst)
+    if not keep:
+        res["notes"] += pres["notes"]
+        res["reasons"] = list(res["notes"])
+        return res
+    pres["instances"] = keep
+    pres["roles"] = keep[0]
+    pres["place"] = True
+    return pres
+
+
+def _match_loose(container, rule, skip_nodes, mark, loose):
     res = _match_container(container, rule, skip_nodes, mark)
     if not loose or res["status"] != NO_MATCH or res["notes"] or any(c["score"] >= 1.0 for c in res["candidates"]):
         return res
@@ -448,9 +542,18 @@ def match_scene(rule, root="/", skip_nodes=None, mark=None, only=None):
                 elif c.path() not in seen:
                     seen.add(c.path())
                     conts.append(c)
-        results = [match_container(c, rule, skip_nodes, mark) for c in conts]
+        results = [match_container(c, rule, skip_nodes, mark, forced=only is not None) for c in conts]
+        pickable = []
+        if only is None:  # networks Auto leaves alone that a pick would change (edit put at the same place)
+            for c, r in zip(conts, results):
+                if r["status"] == NO_MATCH and not r["notes"] and \
+                        match_container(c, rule, skip_nodes, mark, forced=True).get("place"):
+                    r["pickable"] = True
+                    pickable.append(r["container"])
     out = {"rule": rule["name"], "category": cat, "containers": results, "not_networks": bad,
-           "loose": [r["container"] for r in results if r.get("loose") and r["status"] != NO_MATCH]}
+           "loose": [r["container"] for r in results if r.get("loose") and r["status"] != NO_MATCH],
+           "place": [r["container"] for r in results if r.get("place") and r["status"] != NO_MATCH],
+           "pickable": pickable}
     for status in (EXACT, AMBIGUOUS, NO_MATCH):
         out[status] = [r["container"] for r in results if r["status"] == status]
     return out

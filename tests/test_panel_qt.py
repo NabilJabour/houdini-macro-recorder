@@ -5,8 +5,8 @@
 Checks the button states, Cancel during a recording, a normal Run (geo2-geo6
 get geo1's edit), a second Run (nothing left to do), an edit the recorder
 cannot repeat yet (the Run stops with "No rule" and changes nothing), and the
-Targets list: statuses, unticking a network (Pick mode), a dropped node, Run
-on the picked networks only.
+Targets drop zone: empty after Stop (Run refuses), nodes dropped from the
+Network Editor, statuses, removing a row, Run on the dropped networks only.
 """
 
 import os
@@ -27,6 +27,18 @@ from ui import panel  # noqa: E402
 import test_panel as tp  # noqa: E402
 
 from PySide6 import QtCore, QtWidgets  # noqa: E402
+
+
+def drop(w, *paths):
+    """What a drag from the Network Editor delivers to the Targets zone."""
+    mime = QtCore.QMimeData()
+    mime.setData(panel.NODE_MIME, QtCore.QByteArray("\t".join(paths).encode()))
+    w.tree.dropped.emit(panel.dropped_paths(mime))
+
+
+def rows(w):
+    return {w.tree.topLevelItem(i).data(0, QtCore.Qt.UserRole): w.tree.topLevelItem(i).text(1)
+            for i in range(w.tree.topLevelItemCount())}
 
 
 def main():
@@ -65,7 +77,17 @@ def main():
           "recording: only Stop (and Cancel) on")
     tp.edit_by_hand("/obj/geo1")
     w.stop_btn.click()
-    check(w.record_btn.isEnabled() and w.run_btn.isEnabled(), "after Stop: Record and Run on")
+    check(w.record_btn.isEnabled() and not w.run_btn.isEnabled(), "after Stop: Record on, Run off until targets")
+    check(w.tree.topLevelItemCount() == 0 and w.steps.current == 3, "after Stop: Targets empty, step Drop lit")
+    w.log_box.clear()
+    before = [tp.state("/obj/geo%d" % i) for i in range(2, 7)]
+    w.on_run()
+    check("No targets" in w.log_box.toPlainText() and
+          [tp.state("/obj/geo%d" % i) for i in range(2, 7)] == before, "Run without targets changes nothing")
+    drop(w, *["/obj/geo%d" % i for i in (6, 4, 2, 5, 3)])  # Houdini drags the selection in its own order
+    check(w.targets() == ["/obj/geo%d" % i for i in range(2, 7)] and w.steps.current == 4,
+          "geo2-geo6 dropped (listed in order), step Run lit")
+    check(w.run_btn.isEnabled(), "Run on once targets are dropped")
     w.log_box.clear()
     w.run_btn.click()
     text = w.log_box.toPlainText()
@@ -83,6 +105,8 @@ def main():
     w.record_btn.click()
     hou.node("/obj/geo3/null1").setInput(0, None)
     w.stop_btn.click()
+    check(not w.targets(), "Record empties the targets")
+    drop(w, "/obj/geo4")
     geo4_before = tp.state("/obj/geo4")
     w.log_box.clear()
     w.run_btn.click()
@@ -91,50 +115,32 @@ def main():
     check(tp.state("/obj/geo4") == geo4_before, "nothing changed in the scene")
     check(w.run_btn.isEnabled() and not w.busy, "buttons back after a refused Run")
 
-    # targets: the tree, Pick mode, a dropped node
+    # targets: drop zone, statuses, remove, Run on the dropped networks only
     hou.hipFile.clear(suppress_save_prompt=True)
     tp.build()
     hou.hipFile.save(os.path.join(tmp, "qt_pick" + EXT).replace("\\", "/"))
     w.record_btn.click()
     tp.edit_by_hand("/obj/geo1")
     w.stop_btn.click()
-    rows = {}
-    it = QtWidgets.QTreeWidgetItemIterator(w.tree)
-    while it.value():
-        item = it.value()
-        if item.data(0, QtCore.Qt.UserRole):
-            rows[item.data(0, QtCore.Qt.UserRole)] = item
-        it += 1
-    check(sorted(rows) == ["/obj/geo%d" % i for i in range(1, 7)], "the tree lists the 6 GEOs: %s" % sorted(rows))
-    check(rows["/obj/geo1"].text(1) == "edited by hand" and rows["/obj/geo1"].checkState(0) == QtCore.Qt.Unchecked,
-          "geo1: edited by hand, not ticked")
-    check(all(rows["/obj/geo%d" % i].checkState(0) == QtCore.Qt.Checked for i in range(2, 7)),
-          "Auto: geo2-geo6 ticked")
-    rows["/obj/geo3"].setCheckState(0, QtCore.Qt.Unchecked)
-    QtWidgets.QApplication.processEvents()
-    check(w.mode == "pick" and w.picked == {"/obj/geo%d" % i for i in (2, 4, 5, 6)},
-          "unticking geo3 switches to Pick: %s" % sorted(w.picked))
-    w.picked.discard("/obj/geo6")
-    mime = QtCore.QMimeData()
-    mime.setData(panel.NODE_MIME, QtCore.QByteArray(b"/obj/geo6/blast1"))
-    w.tree.dropped.emit(panel.dropped_paths(mime))
-    check("/obj/geo6" in w.picked, "a Blast dropped from the Network Editor picks its GEO")
+    drop(w, "/obj/geo1", "/obj/geo3/blast1", "/obj/geo6/blast1", "/obj/geo6", "/obj")
+    r = rows(w)
+    check(list(r) == ["/obj/geo1", "/obj/geo3", "/obj/geo6"], "a dropped Blast stands for its GEO, no duplicates, "
+          "/obj refused: %s" % list(r))
+    check(r.get("/obj/geo1") == "edited by hand" and r.get("/obj/geo3") == "fits", "statuses: %s" % r)
+    w.tree.removed.emit("/obj/geo3")
+    check(w.targets() == ["/obj/geo1", "/obj/geo6"], "the x removes geo3")
+    w.add_targets(["/obj/geo2/null1"])
+    check(w.targets() == ["/obj/geo1", "/obj/geo6", "/obj/geo2"], "Add selected adds geo2")
     geo3_before = tp.state("/obj/geo3")
     w.log_box.clear()
     w.run_btn.click()
     text = w.log_box.toPlainText()
-    check("Changed 4 network(s)" in text, "Run changed the 4 picked GEOs")
-    check(tp.state("/obj/geo3") == geo3_before, "geo3 (not picked) left alone")
-    after = {}
-    it = QtWidgets.QTreeWidgetItemIterator(w.tree)
-    while it.value():
-        if it.value().data(0, QtCore.Qt.UserRole):
-            after[it.value().data(0, QtCore.Qt.UserRole)] = it.value().text(1)
-        it += 1
-    check(after.get("/obj/geo2") in ("changed by Run", "has it already") and after.get("/obj/geo3") == "fits",
-          "after the Run: geo2 %r, geo3 %r" % (after.get("/obj/geo2"), after.get("/obj/geo3")))
-    w.set_mode("auto")
-    check(w.mode == "auto" and w.auto_btn.isChecked(), "back to Auto")
+    check("Changed 2 network(s)" in text, "Run changed geo2 and geo6 only")
+    check(tp.state("/obj/geo3") == geo3_before, "geo3 (not dropped) left alone")
+    r = rows(w)
+    check(r.get("/obj/geo2") in ("changed by Run", "has it already"), "after the Run: geo2 %r" % r.get("/obj/geo2"))
+    w.clear_pick_btn.click()
+    check(not w.targets() and w.tree.topLevelItemCount() == 0, "Clear empties the targets")
 
     w.close()
     hou.hipFile.clear(suppress_save_prompt=True)

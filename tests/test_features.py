@@ -10,6 +10,8 @@
   E. loose anchor: nodes appended after the output node of one GEO go after the
      output node of every GEO, whatever node type ends it; a second Run adds nothing
   F. picked targets: Run on the networks the user picked (a GEO, or a node in it)
+  G. picked by hand, built differently: Auto leaves them alone (listed as
+     pickable); picked, they get the edit at the same place; no double on a rerun
 
     hython macro_recorder/tests/test_features.py
 """
@@ -278,6 +280,44 @@ def test_targets(tmp):
           "the preview (auto) lists geo3, not the one edited by hand: %s" % pv["exact"])
 
 
+def test_place(tmp):
+    print("G. picked networks built differently get the edit at the same place")
+    new_scene(tmp, "place" + EXT)
+    for i in range(1, 7):
+        g = hou.node("/obj").createNode("geo", "geo%d" % i)
+        src = g.createNode("box" if i % 2 else "sphere")
+        mid = g.createNode("color" if i <= 4 else "xform")  # geo5, geo6: a Transform instead of a Color
+        mid.setInput(0, src)
+        out = g.createNode("null", "OUT")
+        out.setInput(0, mid)
+        out.setDisplayFlag(True)
+    panel.record()
+    g1 = hou.node("/obj/geo1")
+    sub = g1.createNode("subdivide")
+    sub.setInput(0, g1.node("color1"))
+    sub.parm("iterations").set(3)
+    mtn = g1.createNode("mountain::2.0")
+    mtn.setInput(0, sub)
+    g1.node("OUT").setInput(0, mtn)
+    panel.stop()
+    pv = panel.preview()
+    check(pv["exact"] == ["/obj/geo2", "/obj/geo3", "/obj/geo4"], "Auto: the 3 GEOs built the same way: %s" % pv["exact"])
+    check(pv["pickable"] == ["/obj/geo5", "/obj/geo6"], "geo5, geo6 listed as pickable: %s" % pv["pickable"])
+    picks = ["/obj/geo%d" % i for i in range(2, 7)]
+    out = panel.run(log=quiet, targets=picks)
+    check(sorted(out["report"]["applied"]) == picks, "picked: all 5 changed: %s" % sorted(out["report"]["applied"]))
+    check(out["place"] == ["/obj/geo5", "/obj/geo6"], "geo5, geo6 by place: %s" % out["place"])
+    chain = []
+    n = hou.node("/obj/geo5/OUT")
+    while n is not None:
+        chain.append(n.type().nameComponents()[2])
+        n = n.inputs()[0] if n.inputs() else None
+    check(chain == ["null", "mountain", "subdivide", "xform", "box"], "geo5: xform > subdivide > mountain > OUT: %s" % chain)
+    check(hou.node("/obj/geo5").node("subdivide1").parm("iterations").eval() == 3, "geo5 subdivide iterations 3")
+    again = panel.run(log=quiet, targets=picks)
+    check(not again["report"]["applied"], "a second Run on the same picks adds nothing: %s" % sorted(again["report"]["applied"]))
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="macro_features_")
     libdir = os.path.join(tmp, "library")
@@ -288,6 +328,7 @@ def main():
         test_library(tmp, libdir)
         test_loose(tmp)
         test_targets(tmp)
+        test_place(tmp)
     finally:
         hou.hipFile.clear(suppress_save_prompt=True)
         shutil.rmtree(tmp, ignore_errors=True)

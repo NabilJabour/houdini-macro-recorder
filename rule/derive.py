@@ -494,7 +494,8 @@ def _derive(recording, relative):
             "description": "Recorded edit around a %s node, repeated by code: %s."
                            % (a_type, "; ".join(_describe(a) for a in actions)),
             "match": {"container_type": ctype, "roles": roles,
-                      "loose_anchor": "output_node" if _appended_at_output(g, anchor, a_name, actions) else ""},
+                      "loose_anchor": "output_node" if _appended_at_output(g, anchor, a_name, actions) else "",
+                      "place": _place(g, anchor, role_of)},
             "actions": actions, "parm_map": parm_map}
     return rule, None
 
@@ -508,6 +509,20 @@ def _output_before(g):
             return p
     shown = [p for p, n in g.kids.items() if (n.get("flags") or {}).get("display")]
     return shown[0] if len(shown) == 1 else None
+
+
+def _place(g, anchor, role_of):
+    """Where the anchor sat relative to the network's output node before the edit."""
+    out = _output_before(g)
+    if out is None:
+        return {"anchor": "", "output_role": ""}
+    if anchor == out:
+        where = "output_node"
+    elif any(c == out for c, _i, _o in g.consumers[anchor]):
+        where = "directly_upstream_of_output"
+    else:
+        where = ""
+    return {"anchor": where, "output_role": role_of.get(out, "") if where else ""}
 
 
 def _appended_at_output(g, anchor, a_name, actions):

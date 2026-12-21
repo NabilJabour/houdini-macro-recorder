@@ -177,7 +177,7 @@ def get_rule(recording, log=print, relative=False):
     if os.path.exists(cache):
         with open(cache, encoding="utf-8") as fh:
             cached = json.load(fh)
-        if "loose_anchor" in cached.get("match", {}):  # older caches are rebuilt (milliseconds)
+        if "place" in cached.get("match", {}):  # older caches are rebuilt (milliseconds)
             return cached, True
     rule, info = generalize.generalize(recording, relative=relative)
     log("  Rule built from the recording (%s s)." % info["seconds"])
@@ -258,11 +258,12 @@ def run(recording=None, log=print, relative=False, targets=None):
         log("  skipped %s: not in a network this macro edits" % p)
     for p in res["loose"]:
         log("  ~ %s: no %s here, added after its output node" % (p, rule["match"]["roles"][0]["node_type"]))
+    for p in res["place"]:
+        log("  ~ %s: built differently (no %s), edited at the same place" % (p, rule["match"]["roles"][0]["node_type"]))
     for r in res["containers"]:
         for note in r.get("notes") or []:
             log("  = %s: %s" % (r["container"], note))
-    targets = res[matcher.EXACT]
-    report = apply.apply_rule(rule, targets, mark=mark, skip_nodes=edited)
+    report = apply.apply_rule(rule, res[matcher.EXACT], mark=mark, skip_nodes=edited, forced=targets is not None)
     if report["applied"]:
         log("Changed %d network(s) in one undo step (Ctrl+Z undoes all of them)." % len(report["applied"]))
     else:
@@ -290,6 +291,7 @@ def run(recording=None, log=print, relative=False, targets=None):
                     log("  - %s: %s" % (r["container"], "; ".join(r["reasons"])))
     return {"rule": rule, "cached": cached, "result": res, "report": report, "relative": is_relative(rule),
             "loose": [p for p in res["loose"] if p in report["applied"]],
+            "place": [p for p in res["place"] if p in report["applied"]],
             "by_hand": sorted(p for p in no_match if p in by_hand), "no_match": others,
             "ambiguous": [r["container"] for r in amb] + sorted(report["skipped"])}
 
@@ -324,33 +326,96 @@ def dropped_paths(mime):
 
 if QtWidgets is not None:
     class TargetTree(QtWidgets.QTreeWidget):
-        """Networks of the scene with a checkbox each; accepts nodes dropped from Houdini."""
+        """The networks the user dropped (one row each, x removes it); an empty
+        drop zone until then. Accepts nodes dragged from Houdini."""
         dropped = QtCore.Signal(list)
+        removed = QtCore.Signal(str)
 
         def __init__(self, parent=None):
             super().__init__(parent)
-            self.setColumnCount(2)
+            self.setColumnCount(3)
             self.setHeaderHidden(True)
             self.setAcceptDrops(True)
             self.setDropIndicatorShown(False)
-            self.setIndentation(14)
-            self.setRootIsDecorated(True)
+            self.setIndentation(0)
+            self.setRootIsDecorated(False)
             self.setUniformRowHeights(True)
             self.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
             self.setFocusPolicy(QtCore.Qt.NoFocus)
+            self.setMouseTracking(True)
             head = self.header()
             head.setStretchLastSection(False)
             head.setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
             head.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
+            head.setSectionResizeMode(2, QtWidgets.QHeaderView.Fixed)
+            head.resizeSection(2, 26)
+            self.itemClicked.connect(self._clicked)
+            self._set_prop("empty", True)
 
-        def _dropping(self, on):
-            self.setProperty("dropping", on)
-            self.style().unpolish(self)
-            self.style().polish(self)
+        def _set_prop(self, name, on):
+            if self.property(name) != on:
+                self.setProperty(name, on)
+                self.style().unpolish(self)
+                self.style().polish(self)
+
+        def set_rows(self, rows):
+            """rows: [(path, status text, colour, tooltip)]."""
+            self.clear()
+            for path, text, colour, tip in rows:
+                it = QtWidgets.QTreeWidgetItem([path.rsplit("/", 1)[-1], text, "\u00d7"])
+                it.setData(0, QtCore.Qt.UserRole, path)
+                it.setToolTip(0, path)
+                it.setToolTip(1, tip or text)
+                it.setToolTip(2, "Remove %s from the targets" % path)
+                it.setForeground(1, QtGui.QBrush(QtGui.QColor(colour)))
+                it.setForeground(2, QtGui.QBrush(QtGui.QColor(style.FAINT)))
+                it.setTextAlignment(2, QtCore.Qt.AlignCenter)
+                it.setFlags(QtCore.Qt.ItemIsEnabled)
+                self.addTopLevelItem(it)
+            self._set_prop("empty", not rows)
+            self.viewport().update()
+
+        def paths(self):
+            return [self.topLevelItem(i).data(0, QtCore.Qt.UserRole) for i in range(self.topLevelItemCount())]
+
+        def _clicked(self, item, column):
+            if column == 2:
+                self.removed.emit(item.data(0, QtCore.Qt.UserRole))
+
+        def mouseMoveEvent(self, event):
+            pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
+            on_x = self.columnAt(pos.x()) == 2 and self.itemAt(pos) is not None
+            self.viewport().setCursor(QtCore.Qt.PointingHandCursor if on_x else QtCore.Qt.ArrowCursor)
+            super().mouseMoveEvent(event)
+
+        def paintEvent(self, event):
+            super().paintEvent(event)
+            if self.topLevelItemCount():
+                return
+            p = QtGui.QPainter(self.viewport())
+            p.setRenderHint(QtGui.QPainter.Antialiasing)
+            r = self.viewport().rect()
+            on = self.isEnabled()
+            hot = bool(self.property("dropping"))
+            font = p.font()
+            font.setPixelSize(13)
+            font.setBold(True)
+            p.setFont(font)
+            p.setPen(QtGui.QColor(style.ACCENT if hot else (style.TEXT if on else style.FAINT)))
+            p.drawText(QtCore.QRectF(r.x(), r.center().y() - 22, r.width(), 20), QtCore.Qt.AlignCenter,
+                       "Drop the networks to change here" if on else "Targets")
+            font.setPixelSize(11)
+            font.setBold(False)
+            p.setFont(font)
+            p.setPen(QtGui.QColor(style.MUTED if on else style.FAINT))
+            p.drawText(QtCore.QRectF(r.x(), r.center().y() + 2, r.width(), 18), QtCore.Qt.AlignCenter,
+                       "drag GEOs or nodes from the Network Editor" if on else "after Stop, drop networks here")
+            p.end()
 
         def dragEnterEvent(self, event):
             if dropped_paths(event.mimeData()):
-                self._dropping(True)
+                self._set_prop("dropping", True)
+                self.viewport().update()
                 event.acceptProposedAction()
             else:
                 event.ignore()
@@ -359,10 +424,11 @@ if QtWidgets is not None:
             event.acceptProposedAction()
 
         def dragLeaveEvent(self, event):
-            self._dropping(False)
+            self._set_prop("dropping", False)
+            self.viewport().update()
 
         def dropEvent(self, event):
-            self._dropping(False)
+            self._set_prop("dropping", False)
             paths = dropped_paths(event.mimeData())
             if paths:
                 event.acceptProposedAction()
@@ -409,7 +475,7 @@ class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
         self.run_btn = QtWidgets.QPushButton("Run")
         self.run_btn.setObjectName("run")
         self.run_btn.setIcon(style.icon("run", style.ON_ACCENT))
-        self.run_btn.setToolTip("Repeat the chosen macro on every network where it fits (one undo step).")
+        self.run_btn.setToolTip("Repeat the chosen macro on the networks in Targets (one undo step).")
         self.cancel_btn = QtWidgets.QPushButton("Cancel recording")
         self.cancel_btn.setObjectName("ghost")
         self.cancel_btn.setToolTip("Drop the recording in progress (your edits in the scene stay).")
@@ -499,43 +565,33 @@ class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
         c.addLayout(rel)
         lay.addWidget(card)
 
-        # targets card: Auto (every network where it fits) or Pick (the ticked ones)
-        self.mode = "auto"
-        self.picked = set()
+        # targets card: the networks the user drops here are the only ones Run changes
+        self._targets = []  # dropped network paths, in order
         self.done = {}  # recording -> networks its Runs changed (this session), for the Targets status
         self._cat = "Sop"
-        self._filling = False
-        self.auto_btn = QtWidgets.QPushButton("Auto")
-        self.pick_btn = QtWidgets.QPushButton("Pick")
-        for b, pos in ((self.auto_btn, "l"), (self.pick_btn, "r")):
-            b.setObjectName("seg")
-            b.setProperty("pos", pos)
-            b.setCheckable(True)
-            b.setCursor(QtCore.Qt.PointingHandCursor)
-        self.auto_btn.setChecked(True)
-        self.auto_btn.setToolTip("Run changes every network where the macro fits.")
-        self.pick_btn.setToolTip("Run changes only the networks you tick, drop here or add from the selection.")
-        self.auto_btn.clicked.connect(lambda: self.set_mode("auto"))
-        self.pick_btn.clicked.connect(lambda: self.set_mode("pick"))
-        self.reload_btn = QtWidgets.QPushButton("\u21bb")
+        self.reload_btn = QtWidgets.QPushButton("↻")
         self.reload_btn.setObjectName("ghost")
-        self.reload_btn.setToolTip("Look at the scene again (new networks, what each one would get).")
+        self.reload_btn.setToolTip("Check the targets again (what each one would get).")
         self.reload_btn.clicked.connect(self.refresh_targets)
         self.tree = TargetTree()
         self.tree.setMinimumHeight(120)
         self.tree.setMaximumHeight(240)
-        self.tree.itemChanged.connect(self._tree_changed)
-        self.tree.dropped.connect(self.pick_paths)
+        self.tree.dropped.connect(self.add_targets)
+        self.tree.removed.connect(self.remove_target)
         self.target_hint = QtWidgets.QLabel()
         self.target_hint.setObjectName("hint")
         self.target_hint.setWordWrap(True)
         self.add_sel_btn = QtWidgets.QPushButton("Add selected")
         self.add_sel_btn.setObjectName("ghost")
-        self.add_sel_btn.setToolTip("Pick the networks of the nodes selected in Houdini.")
-        self.add_sel_btn.clicked.connect(lambda: self.pick_paths([n.path() for n in hou.selectedNodes()]))
+        self.add_sel_btn.setToolTip("Add the networks of the nodes selected in Houdini.")
+        self.add_sel_btn.clicked.connect(lambda: self.add_targets([n.path() for n in hou.selectedNodes()]))
         self.clear_pick_btn = QtWidgets.QPushButton("Clear")
         self.clear_pick_btn.setObjectName("ghost")
-        self.clear_pick_btn.clicked.connect(self.clear_picks)
+        self.clear_pick_btn.setToolTip("Empty the targets.")
+        self.clear_pick_btn.clicked.connect(self.clear_targets)
+        keep = self.clear_pick_btn.sizePolicy()
+        keep.setRetainSizeWhenHidden(True)  # Add selected stays put when Clear shows up
+        self.clear_pick_btn.setSizePolicy(keep)
 
         tcard = QtWidgets.QFrame()
         tcard.setObjectName("card")
@@ -547,9 +603,6 @@ class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
         sec = QtWidgets.QLabel("TARGETS")
         sec.setObjectName("section")
         thead.addWidget(sec, 1)
-        thead.addWidget(self.auto_btn)
-        thead.addWidget(self.pick_btn)
-        thead.addSpacing(4)
         thead.addWidget(self.reload_btn)
         t.addLayout(thead)
         t.addWidget(self.tree)
@@ -583,146 +636,99 @@ class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
 
     # -- targets
     STATUS = {"match": ("fits", "ok"), "loose": ("fits, after its output", "accent"),
+              "place": ("same place (built differently)", "accent"),
               "ambiguous": ("ambiguous", "warn"), "hand": ("edited by hand", None), "has": ("has it already", None),
-              "done": ("changed by Run", "ok"),
-              "none": ("no match", "faint")}
+              "done": ("changed by Run", "ok"), "none": ("won't fit", "warn"), "gone": ("not in the scene", "faint"),
+              "wait": ("", None)}
 
-    def set_mode(self, mode):
-        if mode == "pick" and self.mode == "auto" and not self.picked:
-            self.picked = set(self._auto)  # start from what Auto would change
-        self.mode = mode
-        self.auto_btn.setChecked(mode == "auto")
-        self.pick_btn.setChecked(mode == "pick")
-        self.refresh_targets()
+    def targets(self):
+        """The dropped network paths, in the order they were added."""
+        return list(self._targets)
 
-    def clear_picks(self):
-        self.picked = set()
-        self.refresh_targets()
-
-    def pick_paths(self, paths):
-        """Add the networks of these nodes (dropped, or selected in Houdini) to the picks."""
+    def add_targets(self, paths):
+        """Add the networks of these nodes (dropped, or selected in Houdini)."""
+        if not paths:
+            self.log("Select nodes or networks in Houdini first, then press Add selected.")
+            return
         added = []
-        for p in paths:
+        natural = lambda p: [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", p)]  # noqa: E731
+        for p in sorted(paths, key=natural):  # Houdini drags the selection in its own order: geo2 before geo10
             c = matcher.container_of(hou.node(p), self._cat)
             if c is None:
                 self.log("  %s is not in a network this macro can edit." % p)
-            elif c.path() not in self.picked:
-                self.picked.add(c.path())
+            elif c.path() not in self._targets:
+                self._targets.append(c.path())
                 added.append(c.path())
-        if not paths:
-            self.log("Select nodes or networks in Houdini first, then press Add selected.")
-        if self.mode != "pick":
-            self.mode = "pick"
-            self.auto_btn.setChecked(False)
-            self.pick_btn.setChecked(True)
         self.refresh_targets()
         if added:
-            self.log("Picked %s." % ", ".join(added))
+            self.log("Targets: added %s." % ", ".join(added))
+        self.refresh()
 
-    def targets(self):
-        """None in Auto, else the picked network paths."""
-        return sorted(self.picked) if self.mode == "pick" else None
+    def remove_target(self, path):
+        if path in self._targets:
+            self._targets.remove(path)
+        self.refresh_targets()
+        self.refresh()
 
-    def _status(self, r, by_hand):
+    def clear_targets(self):
+        self._targets = []
+        self.refresh_targets()
+        self.refresh()
+
+    def _status(self, r, by_hand, rec):
         if r is None:
-            return None
+            return "wait"
         if r["status"] == matcher.EXACT:
-            return "loose" if r.get("loose") else "match"
+            return "loose" if r.get("loose") else "place" if r.get("place") else "match"
         if r["status"] == matcher.AMBIGUOUS:
             return "ambiguous"
         if r["container"] in by_hand:
             return "hand"
-        if r.get("notes"):
-            return "has"
-        # the rule no longer fits where a Run already put the edit (e.g. the Color no longer feeds OUT)
-        return "done" if r["container"] in self.done.get(self.selected_recording(), ()) else "none"
+        if r["container"] in self.done.get(rec, ()):
+            return "done"
+        return "has" if r.get("notes") else "none"
 
     def refresh_targets(self):
-        """Fill the tree: every network of the macro's kind, its status and its box."""
+        """One row per dropped network, with what a Run would do there."""
+        self._targets = [p for p in self._targets if hou.node(p) is not None]
         rec = None if session.is_recording() else self.selected_recording()
         res, err = None, None
-        if rec:
+        if rec and self._targets:
             try:
-                res = preview(rec, relative=self.relative_box.isChecked())
+                res = preview(rec, relative=self.relative_box.isChecked(), targets=self._targets)
             except Exception as e:  # NoRule, or an empty recording
                 err = e.args[0] if e.args else str(e)
-        self._cat = res["category"] if res else "Sop"
-        rows = {r["container"]: r for r in (res["containers"] if res else [])}
+        if res:
+            self._cat = res["category"]
+        results = {r["container"]: r for r in (res["containers"] if res else [])}
         by_hand = recorded_networks(rec) if rec and res and touched_nodes(rec) else set()
-        self._auto = {p for p, r in rows.items() if r["status"] == matcher.EXACT}
-        self.picked = {p for p in self.picked if hou.node(p) is not None}
-        try:
-            conts = [c.path() for c in matcher.iter_containers("/", "*", self._cat)]
-        except Exception:
-            conts = []
-        self._filling = True
-        self.tree.clear()
-        items = {}
-
-        def item_for(path):
-            if path in items:
-                return items[path]
-            parent_path = path.rsplit("/", 1)[0]
-            it = QtWidgets.QTreeWidgetItem([path.rsplit("/", 1)[-1] or "/", ""])
-            it.setToolTip(0, path)
-            it.setData(0, QtCore.Qt.UserRole, None)
-            it.setFlags(QtCore.Qt.ItemIsEnabled)
-            if parent_path:
-                item_for(parent_path).addChild(it)
-            else:
-                self.tree.addTopLevelItem(it)
-            items[path] = it
-            return it
-
-        for path in conts:
-            it = item_for(path)
-            it.setData(0, QtCore.Qt.UserRole, path)
-            it.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsUserCheckable)
-            on = path in self._auto if self.mode == "auto" else path in self.picked
-            it.setCheckState(0, QtCore.Qt.Checked if on else QtCore.Qt.Unchecked)
-            st = self._status(rows.get(path), by_hand)
-            if st:
-                text, tone = self.STATUS[st]
-                it.setText(1, text)
-                it.setForeground(1, QtGui.QBrush(QtGui.QColor(style.FAINT if tone == "faint" else
-                                                              style.TONES.get(tone, style.MUTED))))
-        self.tree.expandAll()
-        self._filling = False
-        n_on = len(self._auto) if self.mode == "auto" else len(self.picked)
+        rows = []
+        for path in self._targets:
+            r = results.get(path)
+            st = self._status(r, by_hand, rec)
+            text, tone = self.STATUS[st]
+            tip = "; ".join(r.get("reasons") or []) if r and st in ("none", "ambiguous") else \
+                "; ".join(r.get("notes") or []) if r and st == "has" else ""
+            rows.append((path, text, style.FAINT if tone == "faint" else style.TONES.get(tone, style.MUTED), tip))
+        self.tree.set_rows(rows)
+        n = len(self._targets)
+        fit = sum(1 for r in results.values() if r["status"] == matcher.EXACT)
         if session.is_recording():
-            hint = "Recording\u2026 the networks the edit fits show here after Stop."
+            hint = "Recording… after Stop, drop here the networks to change."
+        elif not rec:
+            hint = "Record an edit first, then drop here the networks to change."
         elif err:
             hint = "This macro cannot be repeated yet (see the log when you Run)."
-        elif not rec:
-            hint = "Record an edit first; the networks it fits show here."
-        elif self.mode == "auto":
-            hint = "Auto: %d network(s) get it. Tick a box or drop nodes here to pick by hand." % n_on
+        elif not n:
+            hint = "Select networks in the Network Editor and drag them here, or press Add selected."
         else:
-            hint = "Pick: Run changes the %d ticked network(s). Drop nodes here from the Network Editor." % n_on
+            changed = sum(1 for p in self._targets if p in self.done.get(rec, ()))
+            if changed and not fit:
+                hint = "Run changed %d of these %d network(s); nothing left to change." % (changed, n)
+            else:
+                hint = "Run changes %d of these %d network(s)." % (fit, n)
         self.target_hint.setText(hint)
-        self.clear_pick_btn.setVisible(self.mode == "pick")
-
-    def _tree_changed(self, item, column):
-        if self._filling or column != 0 or item.data(0, QtCore.Qt.UserRole) is None:
-            return
-        checked = set()
-        it = QtWidgets.QTreeWidgetItemIterator(self.tree)
-        while it.value():
-            node = it.value()
-            path = node.data(0, QtCore.Qt.UserRole)
-            if path and node.checkState(0) == QtCore.Qt.Checked:
-                checked.add(path)
-            it += 1
-        self.picked = checked
-        if self.mode != "pick":
-            self.mode = "pick"
-            self.auto_btn.setChecked(False)
-            self.pick_btn.setChecked(True)
-            QtCore.QTimer.singleShot(0, self.refresh_targets)  # not while Qt is still handling the click
-        else:
-            n = len(self.picked)
-            self.target_hint.setText("Pick: Run changes the %d ticked network(s). Drop nodes here from the "
-                                     "Network Editor." % n)
+        self.clear_pick_btn.setVisible(bool(n))
 
     # -- macro list
     LAST = "Last recording"
@@ -833,19 +839,19 @@ class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
         if recording:
             return 1, None, "rec"
         if self.busy:
-            return 3, "RUNNING", "accent"
+            return 4, "RUNNING", "accent"
         if self.outcome:
             text, tone = self.outcome
-            return (4 if tone == "ok" else 3), text, tone
+            return (5 if tone == "ok" else 4), text, tone
         if self.selected_recording():
-            return 3, "READY", "accent"
+            return (4, "READY", "accent") if self._targets else (3, "DROP", "accent")
         return 0, "IDLE", None
 
     def refresh(self):
         recording = session.is_recording()
         self.record_btn.setEnabled(not recording and not self.busy)
         self.stop_btn.setEnabled(recording and not self.busy)
-        self.run_btn.setEnabled(not recording and not self.busy)
+        self.run_btn.setEnabled(not recording and not self.busy and bool(self._targets))
         self.cancel_btn.setEnabled(recording and not self.busy)
         self.cancel_btn.setVisible(recording)
         if self.record_btn.property("live") != recording:
@@ -859,7 +865,7 @@ class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
         self.delete_btn.setEnabled(not recording and not self.busy and saved)
         self.macro_box.setEnabled(not recording and not self.busy)
         self.relative_box.setEnabled(not self.busy)
-        for w in (self.tree, self.auto_btn, self.pick_btn, self.reload_btn, self.add_sel_btn, self.clear_pick_btn):
+        for w in (self.tree, self.reload_btn, self.add_sel_btn, self.clear_pick_btn):
             w.setEnabled(not recording and not self.busy)
 
         step, pill, tone = self._stage(recording)
@@ -878,17 +884,20 @@ class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
             self.set_status("Recording\u2026 edit ONE network by hand, then press Stop.", "rec")
         elif self.outcome:
             pass  # the Run already said how it went
+        elif not self.selected_recording():
+            self.set_status("Press Record, edit one network by hand, press Stop, drop the networks to change, Run.")
+        elif not self._targets:
+            self.set_status("Now drag the networks to change from the Network Editor into Targets.")
         elif saved:
-            self.set_status("Run repeats the saved macro \u201c%s\u201d." % self.macro_box.currentText())
+            self.set_status("Run repeats the saved macro \u201c%s\u201d on the targets." % self.macro_box.currentText())
         else:
-            last = latest_recording()
-            self.set_status("Ready: Run repeats %s." % os.path.basename(last) if last else
-                            "Press Record, edit one network by hand, press Stop, then Run.")
+            self.set_status("Ready: Run repeats %s on the targets." % os.path.basename(self.selected_recording()))
 
     # -- buttons
     def on_record(self):
         self.outcome = None
         self.show_chips(None)
+        self._targets = []  # a new edit: the user drops its targets after Stop
         try:
             record()
             self.log("Recording the scene. Edit one network, then press Stop.")
@@ -905,7 +914,7 @@ class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
                 self.log("Recorded %d change(s):" % len(lines))
                 for l in lines:
                     self.log("  " + l)
-                self.log("Press Run to repeat it on the other networks.")
+                self.log("Drag the networks to change into Targets, then press Run.")
             else:
                 self.log("Nothing changed between Record and Stop.")
         except Exception as e:
@@ -929,8 +938,9 @@ class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
                 self.log("The last recording is empty (nothing changed). Record again.")
                 return
         targets = self.targets()
-        if targets is not None and not targets:
-            self.log("Pick: no network ticked. Tick some, drop nodes on the list, or switch to Auto.")
+        if not targets:
+            self.log("No targets: drag the networks to change from the Network Editor into Targets, then Run.")
+            self.set_status("Drop the networks to change into Targets first.", "warn")
             return
         self.busy = True
         self.outcome = None
