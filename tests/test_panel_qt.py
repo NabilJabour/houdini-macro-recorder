@@ -92,7 +92,7 @@ def main():
     w.run_btn.click()
     text = w.log_box.toPlainText()
     print(text)
-    check("Changed 5 network(s)" in text, "Run changed geo2-geo6")
+    check("Changed 5 target(s)" in text, "Run changed geo2-geo6")
     check(all(tp.state("/obj/geo%d" % i) == tp.state("/obj/geo1") for i in range(2, 7)), "same result as geo1")
     check(w.record_btn.isEnabled() and w.run_btn.isEnabled() and not w.busy, "buttons back after Run")
     if "--shot" in sys.argv:
@@ -101,9 +101,12 @@ def main():
     w.run_btn.click()
     check("Nothing to change." in w.log_box.toPlainText(), "a second Run has nothing left to do")
 
-    # an edit that cannot be repeated yet: a wire removed without a replacement
+    # an edit that cannot be repeated yet: keyframes
     w.record_btn.click()
-    hou.node("/obj/geo3/null1").setInput(0, None)
+    for f in (1, 24):
+        k = hou.Keyframe(f)
+        k.setFrame(f)
+        hou.node("/obj/geo3").parm("ty").setKeyframe(k)
     w.stop_btn.click()
     check(not w.targets(), "Record empties the targets")
     drop(w, "/obj/geo4")
@@ -135,7 +138,7 @@ def main():
     w.log_box.clear()
     w.run_btn.click()
     text = w.log_box.toPlainText()
-    check("Changed 2 network(s)" in text, "Run changed geo2 and geo6 only")
+    check("Changed 2 target(s)" in text, "Run changed geo2 and geo6 only")
     check(tp.state("/obj/geo3") == geo3_before, "geo3 (not dropped) left alone")
     r = rows(w)
     check(r.get("/obj/geo2") in ("changed by Run", "has it already"), "after the Run: geo2 %r" % r.get("/obj/geo2"))

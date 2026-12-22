@@ -20,7 +20,9 @@ The recorder does not replay your clicks. It looks at what changed in the networ
 - **Node paths** in values follow each network: an Object Merge pointing at `/obj/geo1/OUT` becomes `/obj/geo7/OUT` in geo7, `ch("../toy1/ty")` refers to each network's own toy, whatever it is called.
 - **Several matches per network**: a GEO with three Blasts gets the edit three times.
 - **Appended at the end**: nodes you add after a network's output node go after the output node of every other network, whatever node type ends it (a rubber toy, a pig head, a File SOP...).
-- **Every context**: SOP networks, subnets inside GEOs, Solaris LOP networks, DOP / COP networks, and `/obj` itself.
+- **Every level**: objects in `/obj`, OBJ subnets and what is inside them (nested too), SOP networks and SOP subnets, Solaris LOPs, DOPs, COPs, CHOPs, TOPs, materials in `/mat`, ROPs in `/out`.
+- **Edits across levels**: move a subnet, hide an object in it and change a SOP inside that object, all in one macro.
+- **New nodes with nodes inside**: a new GEO, subnet or camera is recreated with its contents.
 
 ## Requirements
 
@@ -46,14 +48,26 @@ To uninstall, delete `packages/macro_recorder.json` in your Houdini preferences 
 
 The shelf tool opens it as a floating window. To dock it in your layout instead, open a pane tab's **+** menu and pick **Macro Recorder** (a Python Panel).
 
-1. **Record**, then edit **one** network by hand, the way you want all of them.
+1. **Record**, then make the edit **once** by hand, the way you want it everywhere.
 2. **Stop**. The log lists what was recorded.
-3. **Drop** the networks to change into **Targets**: select them in the Network Editor and drag them in (GEOs, or any node inside them), or select them and press **Add selected**.
-4. **Run**. The networks in Targets get the edit, in one undo step: **Ctrl+Z** undoes the whole run. The log lists what changed, and why a network was left alone (won't fit, ambiguous, already done).
+3. **Drop** what to change into **Targets**: select GEOs, subnets, objects or nodes in the Network Editor and drag them in, or select them and press **Add selected**.
+4. **Run**. The nodes in Targets get the edit, in one undo step: **Ctrl+Z** undoes the whole run. The log lists what changed, and why a network was left alone (won't fit, ambiguous, already done).
 
 The nodes you edited by hand are never edited again, and running a macro twice never doubles it (no second Delete, no second `+ 0.5`).
 
-**Targets.** Run only touches the networks you drop into **Targets**; nothing is picked for you. A dropped node stands for the network it is in, so you can drag a GEO or any node inside it. Each row says what Run would do there: fits, fits after its output, same place (built differently), has it already, edited by hand, won't fit (the reason is in the tooltip). **×** removes a row, **Clear** empties the list, and a new **Record** starts with an empty list.
+**Targets.** Run only touches what you drop into **Targets**; nothing is picked for you. What a dropped node stands for:
+
+| You edited | Drop | What changes |
+| --- | --- | --- |
+| SOPs in a GEO | another GEO, or any node in it | that GEO |
+| SOPs in a GEO | another node of the same GEO | that node only |
+| an object, a material or a ROP | another object, material or ROP | that node only |
+| something inside an OBJ subnet | another subnet | the same node inside it |
+| anything | a subnet holding several GEOs or subnets like the edited one | each of them |
+
+Inside a dropped subnet, each node you edited is looked up by name, else as the only node of its type, else by its wiring. If two nodes could be the one, that target is left alone and the log says why.
+
+Each row says what Run would do there: fits, fits after its output, same place (built differently), has it already, edited by hand, won't fit (the reason is in the tooltip). **×** removes a row, **Clear** empties the list, and a new **Record** starts with an empty list.
 
 **Macro library.** The **Macro** list at the top holds the last recording and your saved macros. **Save...** keeps the last recording under a name; **Delete** removes a saved one. Saved macros work in any scene and any session. They live in `$HOUDINI_USER_PREF_DIR/macro_recorder/library`; set `MACRO_RECORDER_LIBRARY` to a shared folder to share them with a team.
 
@@ -78,7 +92,9 @@ In Houdini it lists the matching networks (ticked) and applies the rule to the o
 
 ## Limits
 
-- Keyframes, multiparms (e.g. the number of entries of a Group Expression) and ramps are not repeated yet; the Run says so instead of guessing.
+- Keyframes are not repeated yet; the Run says so instead of guessing.
+- In `/obj` itself, record the edit on one object (its new parents or children included). To edit several objects together, or to add an object wired to nothing, do it inside a subnet and drop the other subnets.
+- Spare parameters added to a node are not recreated.
 - Record takes a snapshot of the whole scene, so Record and Stop get slower on very large scenes.
 - Nodes inside locked HDAs are not recorded or edited.
 - Values are copied as typed, except in relative mode (no "×2" for scales yet).
@@ -92,6 +108,8 @@ In Houdini it lists the matching networks (ticked) and applies the rule to the o
 | `rule/generalize.py` | Builds the rule with `derive` and checks it against Houdini's node types and against the recorded network itself. |
 | `rule/matcher.py` | Finds every match in the scene (dry run, nothing changed). |
 | `rule/apply.py` | Applies the rule in one undo group; exports standalone scripts. |
+| `rule/targets.py` | Reads what each dropped node stands for, and picks the rule or the replay for it. |
+| `rule/mirror.py` | Replays an edit node by node on a dropped target: objects, subnets, several levels, new nodes with contents. |
 | `ui/panel.py` | The panel (PySide). Its `record()`, `stop()` and `run()` also work without a window, in `hython`. |
 
 Rule format: [rule/schema.json](rule/schema.json). Design notes and test history: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
@@ -105,6 +123,7 @@ hython tests/test_recorder.py   # snapshots, diff, shelf, install
 hython tests/test_rule.py       # 30-GEO scene: rule, dry run, apply, undo, exported script
 hython tests/test_panel.py      # panel logic: swap, insert, parameters, relative numbers
 hython tests/test_features.py   # several matches, node paths, LOP / subnet / OBJ, macro library, appended at the end, picked targets
+hython tests/test_levels.py     # dropped targets at every level: objects, subnets, nested, /mat, /out, LOPs, refusals
 hython tests/test_panel_qt.py   # the window: buttons, Cancel, dropped Targets, Run, a refused edit
 ```
 

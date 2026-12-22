@@ -55,6 +55,12 @@ def _apply_parm_map(rule, roles, new_role, new_node):
         hparms.copy_value(src, dst, pm.get("value_map"))
 
 
+def _source(conn):
+    """(item, output index) feeding a connection; the subnet's own input when that is what is wired."""
+    ind = conn.subnetIndirectInput()
+    return (ind, 0) if ind is not None else (conn.inputNode(), conn.outputIndex())
+
+
 def _replace(container, act, roles, rule):
     old = roles[act["role"]]
     new = container.createNode(hparms.short_type(act["new_type"]))
@@ -62,7 +68,7 @@ def _replace(container, act, roles, rule):
     max_in = new.type().maxNumInputs()
     for c in old.inputConnections():
         if c.inputIndex() < max_in:
-            new.setInput(c.inputIndex(), c.inputNode(), c.outputIndex())
+            new.setInput(c.inputIndex(), *_source(c))
     for c in old.outputConnections():
         out_idx = c.outputIndex() if c.outputIndex() < len(new.outputNames() or [0]) else 0
         c.outputNode().setInput(c.inputIndex(), new, out_idx)
@@ -100,9 +106,9 @@ def _insert_before(container, act, roles, rule):
     conns = [c for c in ref.inputConnections() if c.inputIndex() == 0]
     new = container.createNode(hparms.short_type(act["new_type"]))
     if conns:
-        a, b = conns[0].inputNode().position(), ref.position()
+        a, b = _source(conns[0])[0].position(), ref.position()
         new.setPosition(hou.Vector2((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0))
-        new.setInput(0, conns[0].inputNode(), conns[0].outputIndex())
+        new.setInput(0, *_source(conns[0]))
     else:
         new.setPosition(ref.position() + hou.Vector2(0, 1))
     ref.setInput(0, new)
@@ -114,13 +120,13 @@ def _insert_before(container, act, roles, rule):
 def _delete(container, act, roles, rule):
     node = roles.pop(act["role"])
     conns = [c for c in node.inputConnections() if c.inputIndex() == 0]
-    src = (conns[0].inputNode(), conns[0].outputIndex()) if conns else (None, 0)
+    src = _source(conns[0]) if conns else (None, 0)
     flags = _flags(node)
     for c in node.outputConnections():
         c.outputNode().setInput(c.inputIndex(), src[0], src[1])
     name = node.name()
     node.destroy()
-    if src[0] is not None:
+    if isinstance(src[0], hou.Node):
         _set_flags(src[0], {k: v for k, v in flags.items() if k in ("Display", "Render")})
     return "deleted %s" % name
 
@@ -206,12 +212,12 @@ def _instance_roles(container, rule, anchor_path):
     return (None, "%s: %s" % (anchor.name(), "; ".join(vp))) if vp else (roles, None)
 
 
-def _anchors_for(container, rule, pick, skip_nodes, mark, forced=False):
+def _anchors_for(container, rule, pick, skip_nodes, mark, forced=False, node=None):
     """Anchor paths to apply the rule to in this container, and the rule to apply
     there (the loose form when the network matched by place). (anchors, rule, reason)."""
     if pick:
         return [pick], rule, None
-    res = match_container(container, rule, skip_nodes, mark, forced=forced)
+    res = match_container(container, rule, skip_nodes, mark, forced=forced, node=node)
     if res["status"] != EXACT:
         return None, rule, "%s: %s" % (res["status"], "; ".join(res["reasons"]))
     used = matcher.place_rule(rule) if res.get("place") else matcher.loose_rule(rule) if res.get("loose") else rule
@@ -219,7 +225,7 @@ def _anchors_for(container, rule, pick, skip_nodes, mark, forced=False):
     return [inst[a_role] for inst in res["instances"]], used, None
 
 
-def apply_rule(rule, containers, picks=None, label=None, mark=None, skip_nodes=None, forced=False):
+def apply_rule(rule, containers, picks=None, label=None, mark=None, skip_nodes=None, forced=False, nodes=None):
     """Apply `rule` to the container paths in one undo group. Every instance
     of the rule in a container (e.g. each of three Blasts) gets the edit.
 
@@ -230,6 +236,8 @@ def apply_rule(rule, containers, picks=None, label=None, mark=None, skip_nodes=N
     skip_nodes: node paths the user edited by hand in the recording.
     forced:     the containers were picked by the user: one that does not fit by
                 node type gets the edit at the same place (matcher.place_rule).
+    nodes:      {path in `containers`: network}: that path is a node of the network, and
+                only the matches that change it are edited.
     Returns {"applied": {container: [lines]}, "skipped": {container: reason}}.
     """
     picks = picks or {}
@@ -237,11 +245,12 @@ def apply_rule(rule, containers, picks=None, label=None, mark=None, skip_nodes=N
     adds = matcher.add_roles(rule)
     with hparms.category(hparms.rule_category(rule)), hou.undos.group(label or UNDO_LABEL % rule["name"]):
         for path in containers:
-            container = hou.node(path)
+            node = path if nodes and path in nodes else None
+            container = hou.node(nodes[path] if node else path)
             if container is None:
                 report["skipped"][path] = "container not found"
                 continue
-            anchors, used, reason = _anchors_for(container, rule, picks.get(path), skip_nodes, mark, forced)
+            anchors, used, reason = _anchors_for(container, rule, picks.get(path), skip_nodes, mark, forced, node)
             if anchors is None:
                 report["skipped"][path] = reason
                 continue

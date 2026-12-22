@@ -23,7 +23,7 @@ import json
 import hou
 
 FORMAT = "macro_recorder.snapshot"
-VERSION = 1
+VERSION = 2  # 2: subnet_input counts from 0 (version 1 wrote it one too low)
 
 # Flags worth recording, by JSON key. Only flags the node can read are written.
 _FLAGS = (
@@ -35,6 +35,8 @@ _FLAGS = (
 )
 
 _SKIP_PARM_TYPES = ("Folder", "FolderSet", "Separator", "Label", "Button", "Data")
+_MULTIPARM = (hou.folderType.MultiparmBlock, hou.folderType.ScrollingMultiparmBlock,
+              hou.folderType.TabbedMultiparmBlock)
 
 
 def _round(v):
@@ -113,7 +115,8 @@ def node_parms(node):
     out = {}
     for parm in node.parms():
         tmpl = parm.parmTemplate()
-        if tmpl.type().name() in _SKIP_PARM_TYPES:
+        count = tmpl.type().name() == "Folder" and tmpl.folderType() in _MULTIPARM
+        if tmpl.type().name() in _SKIP_PARM_TYPES and not count:
             continue
         parent = parm.parentMultiParm()
         if parent is not None and parent.parmTemplate().type().name() == "Ramp":
@@ -126,6 +129,8 @@ def node_parms(node):
                 continue
         try:
             out[parm.name()] = _parm_entry(parm)
+            if count:
+                out[parm.name()]["multiparm"] = True
         except hou.Error as exc:  # keep going, but say why
             out[parm.name()] = {"error": str(exc)}
     return out
@@ -136,16 +141,13 @@ def node_inputs(node):
     out = []
     for conn in node.inputConnections():
         item = {"index": conn.inputIndex(), "output": conn.outputIndex()}
-        src = conn.inputNode()
-        if src is not None:
-            item["node"] = src.path()
+        ind = conn.subnetIndirectInput()
+        src = conn.inputNode()  # for a wired subnet input: the node outside, so `ind` comes first
+        if ind is not None:
+            item["subnet_input"] = ind.number()
+            item["output"] = 0
         else:
-            ind = conn.subnetIndirectInput()
-            if ind is not None:
-                item["subnet_input"] = ind.number() - 1
-                item["output"] = 0
-            else:
-                item["node"] = None
+            item["node"] = src.path() if src is not None else None
         out.append(item)
     out.sort(key=lambda d: d["index"])
     return out

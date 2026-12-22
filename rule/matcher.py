@@ -376,7 +376,7 @@ def ends_with(container, types):
 
 # ----------------------------------------------------------------- matching
 
-def match_container(container, rule, skip_nodes=None, mark=None, loose=True, forced=False):
+def match_container(container, rule, skip_nodes=None, mark=None, loose=True, forced=False, node=None):
     """Score one container. Returns a result dict (see module doc).
 
     skip_nodes: node paths the user edited by hand in the recording: an instance
@@ -388,7 +388,10 @@ def match_container(container, rule, skip_nodes=None, mark=None, loose=True, for
                 loose_rule(rule)).
     forced:     the user picked this network: when nothing fits by type, put the
                 edit at the same place as in the recording (res["place"] = True;
-                apply with place_rule(rule))."""
+                apply with place_rule(rule)).
+    node:       path of a node in the network: only the matches that change it."""
+    if node:
+        return _match_container(container, rule, skip_nodes, mark, node)
     res = _match_loose(container, rule, skip_nodes, mark, loose)
     if not forced or res["status"] != NO_MATCH or res["notes"] or any(c["score"] >= 1.0 for c in res["candidates"]):
         return res
@@ -435,7 +438,7 @@ def _match_loose(container, rule, skip_nodes, mark, loose):
     return lres
 
 
-def _match_container(container, rule, skip_nodes=None, mark=None):
+def _match_container(container, rule, skip_nodes=None, mark=None, only_node=None):
     anchor_sel = rule["match"]["roles"][0]
     out = output_node(container)
     cands = []
@@ -453,6 +456,10 @@ def _match_container(container, rule, skip_nodes=None, mark=None):
                       "failed": failed + problems,
                       "roles": {k: v.path() for k, v in roles.items()}})
     cands.sort(key=lambda c: (-c["score"], c["node"]))
+    if only_node:
+        a_role, edits = anchor_sel["role"], written_roles(rule)
+        cands = [c for c in cands if c["node"] == only_node or
+                 any(p == only_node and (r in edits or r == a_role) for r, p in c["roles"].items())]
     full = [c for c in cands if c["score"] >= 1.0]
     res = {"container": container.path(), "container_type": container.type().name(),
            "output_node": out.path() if out is not None else None,

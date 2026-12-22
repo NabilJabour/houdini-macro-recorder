@@ -9,9 +9,8 @@ Run     turns the chosen macro (the last recording, or a saved one) into a rule
         (cached next to the recording as <time>.rule.json), finds every network
         where it fits and applies it to every match in one undo step. Ambiguous
         networks are listed, not edited.
-Targets Auto: every network where the macro fits (the tree shows each one's
-        status). Pick: only the networks ticked in the tree, dropped on it from
-        the Network Editor, or added with "Add selected".
+Targets the nodes the user drops in (GEOs, objects, subnets, nodes in a network):
+        Run changes only those.
 Save    keeps the last recording under a name in the macro library
         ($MACRO_RECORDER_LIBRARY, default $HOUDINI_USER_PREF_DIR/macro_recorder/
         library), for any scene and any later session.
@@ -35,7 +34,7 @@ if PKG not in sys.path:
     sys.path.insert(0, PKG)
 
 from recorder import session  # noqa: E402
-from rule import generalize, matcher, apply  # noqa: E402
+from rule import generalize, matcher, apply, mirror, targets as picked  # noqa: E402
 
 RULE_SUFFIX = ".rule.json"
 
@@ -221,6 +220,25 @@ def recorded_networks(recording):
     return out
 
 
+def get_picker(recording, relative=False, log=lambda *_: None):
+    """(picker, rule or None, cached): how the picked nodes of a Run are read
+    (rule/targets.py). Raises generalize.NoRule when neither a rule nor a replay
+    of the recording is possible."""
+    with open(recording, encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not data["diff"].get("operations"):
+        raise ValueError("the recording is empty: nothing was changed between Record and Stop")
+    rule, cached, why = None, False, ""
+    try:
+        rule, cached = get_rule(recording, log=log, relative=relative)
+    except Exception as e:  # not a pattern inside one network: replayed node by node instead
+        why = str(e.args[0] if e.args else e)
+    try:
+        return picked.Picker(data, rule, why, relative, run_mark(recording)), rule, cached
+    except mirror.Unsupported as e:
+        raise generalize.NoRule(e.args[0])
+
+
 def preview(recording=None, relative=False, targets=None):
     """What a Run would do, without changing the scene: the matcher result
     (see rule/matcher.match_scene), or None when there is no recording.
@@ -228,9 +246,13 @@ def preview(recording=None, relative=False, targets=None):
     recording = recording or latest_recording()
     if not recording:
         return None
+    if targets is not None:
+        picker, rule, _ = get_picker(recording, relative)
+        mark = run_mark(recording) if rule and is_relative(rule) else None
+        return picked.match(picker, targets, touched_nodes(recording), mark)
     rule, _ = get_rule(recording, log=lambda *_: None, relative=relative)
     mark = run_mark(recording) if is_relative(rule) else None
-    return matcher.match_scene(rule, skip_nodes=touched_nodes(recording), mark=mark, only=targets)
+    return matcher.match_scene(rule, skip_nodes=touched_nodes(recording), mark=mark)
 
 
 def run(recording=None, log=print, relative=False, targets=None):
@@ -240,22 +262,30 @@ def run(recording=None, log=print, relative=False, targets=None):
     relative: numbers changed on existing nodes are added as a difference
     (ty 0 -> 0.5 adds 0.5 to every target's ty) instead of copied.
     targets:  None (auto: every network of the scene), or the paths of the
-              networks (or of nodes in them) the user picked."""
+              nodes the user picked: networks, nodes in them, objects, subnets
+              (see rule/targets.py)."""
     recording = recording or latest_recording()
     if not recording:
         raise RuntimeError("No recording yet: press Record, edit one network, press Stop.")
     log("Recording: %s" % os.path.basename(recording))
-    rule, cached = get_rule(recording, log=log, relative=relative)
-    log("Rule %s%s: %s" % (rule["name"], " (cached)" if cached else "", rule["description"]))
+    picker = None
+    if targets is None:
+        rule, cached = get_rule(recording, log=log, relative=relative)
+    else:
+        picker, rule, cached = get_picker(recording, relative, log)
+    if picker is None or picker.use_rule:
+        log("Rule %s%s: %s" % (rule["name"], " (cached)" if cached else "", rule["description"]))
     # the nodes the user edited by hand already have the edit (other matches in that network still get it);
     # a relative rule marks what it changed, so a second Run does not add the change twice
     edited = touched_nodes(recording)
-    mark = run_mark(recording) if is_relative(rule) else None
-    res = matcher.match_scene(rule, skip_nodes=edited, mark=mark, only=targets)
-    if targets is not None:
-        log("Picked networks: %d." % len(res["containers"]))
+    mark = run_mark(recording) if rule and is_relative(rule) else None
+    if picker is None:
+        res = matcher.match_scene(rule, skip_nodes=edited, mark=mark)
+    else:
+        res = picked.match(picker, targets, edited, mark)
+        log("Targets: %d." % len(targets))
     for p in res["not_networks"]:
-        log("  skipped %s: not in a network this macro edits" % p)
+        log("  skipped %s: not in the scene" % p)
     for p in res["loose"]:
         log("  ~ %s: no %s here, added after its output node" % (p, rule["match"]["roles"][0]["node_type"]))
     for p in res["place"]:
@@ -263,9 +293,12 @@ def run(recording=None, log=print, relative=False, targets=None):
     for r in res["containers"]:
         for note in r.get("notes") or []:
             log("  = %s: %s" % (r["container"], note))
-    report = apply.apply_rule(rule, res[matcher.EXACT], mark=mark, skip_nodes=edited, forced=targets is not None)
+    if picker is None:
+        report = apply.apply_rule(rule, res[matcher.EXACT], mark=mark, skip_nodes=edited)
+    else:
+        report = _apply_picked(picker, res, mark, edited)
     if report["applied"]:
-        log("Changed %d network(s) in one undo step (Ctrl+Z undoes all of them)." % len(report["applied"]))
+        log("Changed %d target(s) in one undo step (Ctrl+Z undoes all of them)." % len(report["applied"]))
     else:
         log("Nothing to change.")
     for path, lines in report["applied"].items():
@@ -284,16 +317,46 @@ def run(recording=None, log=print, relative=False, targets=None):
         log("  = %s: edited by hand (already has it)" % path)
     others = [p for p in no_match if p not in by_hand]
     if others:
-        log("No match: %d network(s)." % len(others))
+        log("No match: %d." % len(others))
         if targets is not None:
             for r in res["containers"]:
                 if r["container"] in others:
                     log("  - %s: %s" % (r["container"], "; ".join(r["reasons"])))
-    return {"rule": rule, "cached": cached, "result": res, "report": report, "relative": is_relative(rule),
+    return {"rule": rule, "cached": cached, "result": res, "report": report, "relative": relative and (rule is None or is_relative(rule)),
             "loose": [p for p in res["loose"] if p in report["applied"]],
             "place": [p for p in res["place"] if p in report["applied"]],
-            "by_hand": sorted(p for p in no_match if p in by_hand), "no_match": others,
+            "by_hand": sorted([p for p in no_match if p in by_hand] +
+                              [r["container"] for r in res["containers"] if r.get("hand")]), "no_match": others,
             "ambiguous": [r["container"] for r in amb] + sorted(report["skipped"])}
+
+
+def _apply_picked(picker, res, mark, edited):
+    """Apply to the picked targets that fit, rules and replays in one undo group."""
+    report = {"applied": {}, "skipped": {}}
+    fits = [r for r in res["containers"] if r["status"] == matcher.EXACT]
+    changed = set()  # a subnet and an object in it can both be dropped: that object is changed once
+    with hou.undos.group(apply.UNDO_LABEL % res["rule"]):
+        for r in fits:
+            job, path = r["job"], r["container"]
+            if job["engine"] == "rule":
+                one = apply.apply_rule(picker.rule, [path], mark=mark, skip_nodes=edited, forced=not job["node"],
+                                       nodes={path: job["container"]} if job["node"] else None)
+                report["applied"].update(one["applied"])
+                report["skipped"].update(one["skipped"])
+                continue
+            node = hou.node(path)
+            # planned again: an earlier target may have changed what this one is made of
+            plan = picker.macro.plan(job["unit"], node) if node is not None else None
+            if plan is None or plan.problems or plan.done:
+                report["skipped"][path] = "; ".join(plan.problems) or plan.done if plan else "no longer in the scene"
+                continue
+            nodes = picker.macro.edited(plan)
+            if nodes and nodes <= changed:
+                report["skipped"][path] = "already changed through another target"
+                continue
+            changed |= nodes
+            report["applied"][path] = picker.macro.apply(plan)
+    return report
 
 
 # ----------------------------------------------------------------- UI
@@ -403,13 +466,13 @@ if QtWidgets is not None:
             p.setFont(font)
             p.setPen(QtGui.QColor(style.ACCENT if hot else (style.TEXT if on else style.FAINT)))
             p.drawText(QtCore.QRectF(r.x(), r.center().y() - 22, r.width(), 20), QtCore.Qt.AlignCenter,
-                       "Drop the networks to change here" if on else "Targets")
+                       "Drop what to change here" if on else "Targets")
             font.setPixelSize(11)
             font.setBold(False)
             p.setFont(font)
             p.setPen(QtGui.QColor(style.MUTED if on else style.FAINT))
             p.drawText(QtCore.QRectF(r.x(), r.center().y() + 2, r.width(), 18), QtCore.Qt.AlignCenter,
-                       "drag GEOs or nodes from the Network Editor" if on else "after Stop, drop networks here")
+                       "drag GEOs, subnets, objects or nodes from the Network Editor" if on else "after Stop, drop the targets here")
             p.end()
 
         def dragEnterEvent(self, event):
@@ -568,7 +631,6 @@ class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
         # targets card: the networks the user drops here are the only ones Run changes
         self._targets = []  # dropped network paths, in order
         self.done = {}  # recording -> networks its Runs changed (this session), for the Targets status
-        self._cat = "Sop"
         self.reload_btn = QtWidgets.QPushButton("↻")
         self.reload_btn.setObjectName("ghost")
         self.reload_btn.setToolTip("Check the targets again (what each one would get).")
@@ -583,7 +645,7 @@ class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
         self.target_hint.setWordWrap(True)
         self.add_sel_btn = QtWidgets.QPushButton("Add selected")
         self.add_sel_btn.setObjectName("ghost")
-        self.add_sel_btn.setToolTip("Add the networks of the nodes selected in Houdini.")
+        self.add_sel_btn.setToolTip("Add the nodes selected in Houdini.")
         self.add_sel_btn.clicked.connect(lambda: self.add_targets([n.path() for n in hou.selectedNodes()]))
         self.clear_pick_btn = QtWidgets.QPushButton("Clear")
         self.clear_pick_btn.setObjectName("ghost")
@@ -650,12 +712,16 @@ class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
         if not paths:
             self.log("Select nodes or networks in Houdini first, then press Add selected.")
             return
-        added = []
+        added, picker, rec = [], None, self.selected_recording()
+        try:
+            picker = get_picker(rec, self.relative_box.isChecked())[0] if rec else None
+        except Exception:
+            pass  # no way to repeat this macro: Run says why
         natural = lambda p: [int(t) if t.isdigit() else t for t in re.split(r"(\d+)", p)]  # noqa: E731
         for p in sorted(paths, key=natural):  # Houdini drags the selection in its own order: geo2 before geo10
-            c = matcher.container_of(hou.node(p), self._cat)
+            c = picker.stands_for(hou.node(p)) if picker else None if mirror.is_manager(p) else hou.node(p)
             if c is None:
-                self.log("  %s is not in a network this macro can edit." % p)
+                self.log("  %s is not something this macro can edit; drop the nodes to change." % p)
             elif c.path() not in self._targets:
                 self._targets.append(c.path())
                 added.append(c.path())
@@ -682,7 +748,7 @@ class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
             return "loose" if r.get("loose") else "place" if r.get("place") else "match"
         if r["status"] == matcher.AMBIGUOUS:
             return "ambiguous"
-        if r["container"] in by_hand:
+        if r.get("hand") or r["container"] in by_hand:
             return "hand"
         if r["container"] in self.done.get(rec, ()):
             return "done"
@@ -698,35 +764,39 @@ class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
                 res = preview(rec, relative=self.relative_box.isChecked(), targets=self._targets)
             except Exception as e:  # NoRule, or an empty recording
                 err = e.args[0] if e.args else str(e)
-        if res:
-            self._cat = res["category"]
-        results = {r["container"]: r for r in (res["containers"] if res else [])}
+        results = res["targets"] if res else {}
         by_hand = recorded_networks(rec) if rec and res and touched_nodes(rec) else set()
         rows = []
         for path in self._targets:
-            r = results.get(path)
+            found = results.get(path) or [None]
+            r = next((x for x in found if x and x["status"] == matcher.EXACT), found[0])
             st = self._status(r, by_hand, rec)
             text, tone = self.STATUS[st]
+            if len(found) > 1:
+                n_fit = sum(1 for x in found if x["status"] == matcher.EXACT)
+                text = "%d inside fit" % n_fit if n_fit else text
             tip = "; ".join(r.get("reasons") or []) if r and st in ("none", "ambiguous") else \
                 "; ".join(r.get("notes") or []) if r and st == "has" else ""
             rows.append((path, text, style.FAINT if tone == "faint" else style.TONES.get(tone, style.MUTED), tip))
         self.tree.set_rows(rows)
         n = len(self._targets)
-        fit = sum(1 for r in results.values() if r["status"] == matcher.EXACT)
+        fit = sum(1 for rs in results.values() if any(r["status"] == matcher.EXACT for r in rs))
+        ran = self.done.get(rec, ())
+        is_done = lambda p: any(r["container"] in ran for r in results.get(p, []))  # noqa: E731
         if session.is_recording():
-            hint = "Recording… after Stop, drop here the networks to change."
+            hint = "Recording… after Stop, drop here what to change."
         elif not rec:
-            hint = "Record an edit first, then drop here the networks to change."
+            hint = "Record an edit first, then drop here what to change."
         elif err:
             hint = "This macro cannot be repeated yet (see the log when you Run)."
         elif not n:
-            hint = "Select networks in the Network Editor and drag them here, or press Add selected."
+            hint = "Select nodes in the Network Editor and drag them here, or press Add selected."
         else:
-            changed = sum(1 for p in self._targets if p in self.done.get(rec, ()))
+            changed = sum(1 for p in self._targets if is_done(p))
             if changed and not fit:
-                hint = "Run changed %d of these %d network(s); nothing left to change." % (changed, n)
+                hint = "Run changed %d of these %d target(s); nothing left to change." % (changed, n)
             else:
-                hint = "Run changes %d of these %d network(s)." % (fit, n)
+                hint = "Run changes %d of these %d target(s)." % (fit, n)
         self.target_hint.setText(hint)
         self.clear_pick_btn.setVisible(bool(n))
 
@@ -881,13 +951,13 @@ class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
         if self.busy:
             return
         if recording:
-            self.set_status("Recording\u2026 edit ONE network by hand, then press Stop.", "rec")
+            self.set_status("Recording\u2026 make the edit ONCE by hand, then press Stop.", "rec")
         elif self.outcome:
             pass  # the Run already said how it went
         elif not self.selected_recording():
-            self.set_status("Press Record, edit one network by hand, press Stop, drop the networks to change, Run.")
+            self.set_status("Press Record, make the edit once by hand, press Stop, drop what to change, Run.")
         elif not self._targets:
-            self.set_status("Now drag the networks to change from the Network Editor into Targets.")
+            self.set_status("Now drag what to change from the Network Editor into Targets.")
         elif saved:
             self.set_status("Run repeats the saved macro \u201c%s\u201d on the targets." % self.macro_box.currentText())
         else:
@@ -900,7 +970,7 @@ class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
         self._targets = []  # a new edit: the user drops its targets after Stop
         try:
             record()
-            self.log("Recording the scene. Edit one network, then press Stop.")
+            self.log("Recording the scene. Make the edit once, then press Stop.")
         except Exception as e:
             self.log("Record failed: %s" % e)
         self.refresh()
@@ -914,7 +984,7 @@ class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
                 self.log("Recorded %d change(s):" % len(lines))
                 for l in lines:
                     self.log("  " + l)
-                self.log("Drag the networks to change into Targets, then press Run.")
+                self.log("Drag what to change into Targets, then press Run.")
             else:
                 self.log("Nothing changed between Record and Stop.")
         except Exception as e:
@@ -939,8 +1009,8 @@ class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
                 return
         targets = self.targets()
         if not targets:
-            self.log("No targets: drag the networks to change from the Network Editor into Targets, then Run.")
-            self.set_status("Drop the networks to change into Targets first.", "warn")
+            self.log("No targets: drag what to change from the Network Editor into Targets, then Run.")
+            self.set_status("Drop what to change into Targets first.", "warn")
             return
         self.busy = True
         self.outcome = None
@@ -954,7 +1024,7 @@ class MacroPanel(QtWidgets.QWidget if QtWidgets else object):
             self.show_chips(result)
             n = len(result["report"]["applied"])
             self.outcome = ("DONE", "ok")
-            self.set_status("Changed %d network(s). Ctrl+Z undoes the whole Run." % n if n else
+            self.set_status("Changed %d target(s). Ctrl+Z undoes the whole Run." % n if n else
                             "Nothing to change: every match already has it.", "ok")
         except generalize.NoRule as e:
             self.log("No rule: %s." % e.args[0])
